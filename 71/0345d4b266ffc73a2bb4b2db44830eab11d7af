@@ -1,0 +1,37 @@
+.gitignore
+  s_7dbd0ff5c4a291::t_97ec2e4d9be9e8 1-2
+Cargo.lock
+  s_7dbd0ff5c4a291::t_762e1f991ea0c9 1-7
+Cargo.toml
+  s_7dbd0ff5c4a291::t_88b29189313b7a 1-9
+LICENSE
+  s_7dbd0ff5c4a291::t_981df4dc336ef8 1-21
+README.md
+  s_7dbd0ff5c4a291::t_908f0f7f7bb4cc 1-21
+crates/dayzero/Cargo.toml
+  s_7dbd0ff5c4a291::t_eaa2fbfb611ff4 1-11
+crates/dayzero/LICENSE
+  s_7dbd0ff5c4a291::t_96ea23f5394abd 1-21
+crates/dayzero/README.md
+  s_7dbd0ff5c4a291::t_2071375b89fcec 1-21
+crates/dayzero/src/lib.rs
+  s_7dbd0ff5c4a291::t_a820d61e0942f8 1-4
+rustfmt.toml
+  s_7dbd0ff5c4a291::t_a988e1d704d4d5 1
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "710345d4b266ffc73a2bb4b2db44830eab11d7af",
+  "prompts": {},
+  "sessions": {
+    "s_7dbd0ff5c4a291": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f6021a99-fea6-4cee-ad75-cf0a7c0166af",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "vasanth <itsparser@gmail.com>"
+    }
+  }
+}
