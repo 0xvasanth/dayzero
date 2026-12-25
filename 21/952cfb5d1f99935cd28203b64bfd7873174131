@@ -1,0 +1,27 @@
+.github/workflows/ci.yml
+  s_7dbd0ff5c4a291::t_591c281cef484c 6-7,21,33,52,61,73
+.github/workflows/release.yml
+  s_7dbd0ff5c4a291::t_1c36a21aeda08b 1-80
+CONTRIBUTING.md
+  s_7dbd0ff5c4a291::t_e261892fec50de 57-81
+README.md
+  s_7dbd0ff5c4a291::t_70b70905175fb6 8
+scripts/is-published.sh
+  s_7dbd0ff5c4a291::t_d11e55da8b8218 1-10
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "21952cfb5d1f99935cd28203b64bfd7873174131",
+  "prompts": {},
+  "sessions": {
+    "s_7dbd0ff5c4a291": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f6021a99-fea6-4cee-ad75-cf0a7c0166af",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "vasanth <itsparser@gmail.com>"
+    }
+  }
+}
