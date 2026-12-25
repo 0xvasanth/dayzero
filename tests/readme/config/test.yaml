@@ -1,0 +1,3 @@
+# The Postgres of docker-compose.yml. Each test makes a database of its own on it.
+database:
+  url: postgres://dayzero:dayzero@127.0.0.1:56432/dayzero

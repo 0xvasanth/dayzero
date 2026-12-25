@@ -1,0 +1,7 @@
+database:
+  url: postgres://notes@localhost/notes
+storage:
+  provider: disk
+  path: files
+queue:
+  provider: memory

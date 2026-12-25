@@ -1,0 +1,9 @@
+# On your servers, with `NOTES_ENV=production`. Only what is different there, and no password: those
+# come from variables, see `.env.example`.
+aws:
+  region: eu-central-1
+# Production refuses files on disk. These go to S3, which takes the feature `s3` in `Cargo.toml`. The
+# app does not start until the bucket has a name here.
+storage:
+  provider: s3
+  bucket: ""

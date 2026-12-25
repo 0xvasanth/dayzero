@@ -1,0 +1,61 @@
+# Keeps SQL text out of the app, and makes it use dayzero's own `transaction`.
+#
+# Copy this file beside the `Cargo.toml` of an app and run `cargo clippy -- -D warnings` in its CI.
+# Where one line has a good reason, put `#[expect(clippy::disallowed_methods, reason = "…")]` on it.
+# Leave `#[sea_orm::model]` off a model: it adds methods with such transactions. The derive macro
+# `DeriveEntityModel` is enough.
+# The part of the ORM that the app does not use can stay: Clippy skips the names of a crate that the
+# app does not have. When a new version of the ORM renames one of them, Clippy warns about it.
+
+disallowed-macros = [
+    { path = "sea_orm::raw_sql", reason = "it takes SQL text: use the query builder" },
+]
+
+disallowed-methods = [
+    # SeaORM: SQL text
+    { path = "sea_orm::ConnectionTrait::execute_raw", reason = "it takes SQL text: use `execute` with the query builder" },
+    { path = "sea_orm::ConnectionTrait::execute_unprepared", reason = "it takes SQL text: use `execute` with the query builder" },
+    { path = "sea_orm::ConnectionTrait::query_all_raw", reason = "it takes SQL text: use `query_all` with the query builder" },
+    { path = "sea_orm::ConnectionTrait::query_one_raw", reason = "it takes SQL text: use `query_one` with the query builder" },
+    { path = "sea_orm::DatabaseConnection::get_postgres_connection_pool", reason = "sqlx under SeaORM takes SQL text: use SeaORM itself" },
+    { path = "sea_orm::FromQueryResult::find_by_statement", reason = "it takes SQL text: use `into_model` or `into_partial_model` on a `Select`" },
+    { path = "sea_orm::Select::from_raw_sql", reason = "it takes SQL text: use the methods of `Select`" },
+    { path = "sea_orm::SelectorRaw::from_statement", reason = "it takes SQL text: use the methods of `Select`" },
+    { path = "sea_orm::Statement::from_sql_and_values", reason = "it takes SQL text: use the query builder" },
+    { path = "sea_orm::Statement::from_string", reason = "it takes SQL text: use the query builder" },
+    { path = "sea_orm::StreamTrait::stream_raw", reason = "it takes SQL text: use `stream` with the query builder" },
+    { path = "sea_orm::TryGetableMany::find_by_statement", reason = "it takes SQL text: use `into_tuple` or `into_values` on a `Select`" },
+    { path = "sea_query::ColumnDef::extra", reason = "it takes SQL text: use the other methods of `ColumnDef`" },
+    { path = "sea_query::Expr::cust", reason = "it takes SQL text: use the other functions of `Expr` and `Func`" },
+    { path = "sea_query::Expr::cust_with_expr", reason = "it takes SQL text: use the other functions of `Expr` and `Func`" },
+    { path = "sea_query::Expr::cust_with_exprs", reason = "it takes SQL text: use the other functions of `Expr` and `Func`" },
+    { path = "sea_query::Expr::cust_with_values", reason = "it takes SQL text: use the other functions of `Expr` and `Func`" },
+    { path = "sea_query::TableCreateStatement::extra", reason = "it takes SQL text: use the other methods of `Table::create`" },
+
+    # SeaORM: transactions of its own
+    { path = "sea_orm::DatabaseConnection::transaction_async", reason = "it hides an ignored error: use `dayzero::database::transaction`" },
+    { path = "sea_orm::DatabaseConnection::transaction_with_config_async", reason = "it hides an ignored error: use `dayzero::database::transaction`" },
+    { path = "sea_orm::DatabaseTransaction::commit", reason = "it hides an ignored error: use `dayzero::database::transaction`" },
+    { path = "sea_orm::DatabaseTransaction::transaction_async", reason = "it hides an ignored error: use `dayzero::database::transaction`" },
+    { path = "sea_orm::DatabaseTransaction::transaction_with_config_async", reason = "it hides an ignored error: use `dayzero::database::transaction`" },
+    { path = "sea_orm::TransactionSession::commit", reason = "it hides an ignored error: use `dayzero::database::transaction`" },
+    { path = "sea_orm::TransactionTrait::begin", reason = "its commit hides an ignored error: use `dayzero::database::transaction`" },
+    { path = "sea_orm::TransactionTrait::begin_with_config", reason = "its commit hides an ignored error: use `dayzero::database::transaction`" },
+    { path = "sea_orm::TransactionTrait::begin_with_options", reason = "its commit hides an ignored error: use `dayzero::database::transaction`" },
+    { path = "sea_orm::TransactionTrait::transaction", reason = "it hides an ignored error: use `dayzero::database::transaction`" },
+    { path = "sea_orm::TransactionTrait::transaction_with_config", reason = "it hides an ignored error: use `dayzero::database::transaction`" },
+
+    # Toasty: SQL text. An app with only dayzero cannot reach the first two.
+    { path = "toasty::sql::query", reason = "it takes SQL text: use a model or `toasty::query!`" },
+    { path = "toasty::sql::statement", reason = "it takes SQL text: use a model" },
+    { path = "toasty::Executor::exec_raw_sql", reason = "it takes SQL text: use a model" },
+
+    # Toasty: transactions of its own
+    { path = "toasty::Connection::transaction", reason = "its commit hides an ignored error: use `dayzero::database::transaction`" },
+    { path = "toasty::Connection::transaction_builder", reason = "its commit hides an ignored error: use `dayzero::database::transaction`" },
+    { path = "toasty::Db::transaction", reason = "its commit hides an ignored error: use `dayzero::database::transaction`" },
+    { path = "toasty::Db::transaction_builder", reason = "its commit hides an ignored error: use `dayzero::database::transaction`" },
+    { path = "toasty::Executor::transaction", reason = "its commit hides an ignored error: use `dayzero::database::transaction`" },
+    { path = "toasty::Transaction::commit", reason = "it hides an ignored error: use `dayzero::database::transaction`" },
+    { path = "toasty::Transaction::transaction", reason = "its commit hides an ignored error: use `dayzero::database::transaction`" },
+]
