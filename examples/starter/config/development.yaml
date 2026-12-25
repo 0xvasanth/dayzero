@@ -1,0 +1,6 @@
+# On your own machine, with `NOTES_ENV=development`.
+server:
+  host: 127.0.0.1
+storage:
+  provider: disk
+  path: files

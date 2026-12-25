@@ -1,0 +1,56 @@
+# Working on dayzero
+
+The [README](README.md#working-on-dayzero) has the commands. This page says what goes where in the
+source.
+
+`config/` describes the settings, `clients/` holds the connections to services, `server/` takes the
+requests, and `app/` puts them together.
+
+1. **`config/` opens no connection.** It describes and reads the settings, and never uses
+   `clients/`.
+2. **Names in `clients/`.** A folder is named after what it does, such as `storage/`, and a file or
+   folder in it after the provider, such as `s3/`. The one exception is `providers/`, for what
+   several clients of one provider share.
+3. **Libraries stay behind their name.** Only `server/adapters/` may name Axum or Actix. The library
+   of a provider or an ORM is used only in a file or folder with that name, and an ORM also anywhere
+   in `clients/database/`. Two files are excepted: `lib.rs` passes the ORMs on to the app, and
+   `server/routes/arguments/clients.rs` lists what a handler can ask for.
+4. **`mod.rs` holds the contract,** which is the docs, the public type or trait, and the list of
+   files. The work is in the files beside it.
+5. **A file has at most 250 lines,** not counting its `#[cfg(test)] mod tests`. Split it by topic.
+6. **Imports point one way.** `config/` and `clients/` never use `server/`, `app/` or `jobs/`. Of
+   the folders in `clients/`, `providers/` uses only `http/`, because the others use `providers/`.
+7. **The order in a file** is constants, types, the public function, its helpers, tests.
+
+`cargo test --all-features --test structure` checks rules 1, 3, 5 and 6, and names the file and the
+line. It also checks that every file starts with a `//!` line that says what the file is.
+
+Tests of one file sit in that file. `tests/` is for what needs a real service or a running app, and
+for what is tested from outside, as an app uses it.
+
+## A new provider
+
+It is one block in the settings, one file or folder in `clients/`, one feature, and a pass through
+the tests that all providers of that capability share. These lists name it as well. A test notices
+if it is missing in one of the first two:
+
+- `LIBRARIES` in [`tests/structure.rs`](tests/structure.rs), with its library and the files that may
+  use it. Without that, rule 3 does not cover it.
+- `full` in [`Cargo.toml`](Cargo.toml), and the tables of features in the README and in
+  [`src/lib.rs`](src/lib.rs).
+
+Nothing notices if it is missing in one of these:
+
+- `service!` in [`src/clients/plan.rs`](src/clients/plan.rs). The compiler asks for the provider, but
+  not for its feature, nor for its own client after the `=>`, such as `S3`.
+- `clients!` in
+  [`src/server/routes/arguments/clients.rs`](src/server/routes/arguments/clients.rs), with the same
+  client. Without that, no handler can ask for it.
+- `ENDPOINT_VARIABLES` in [`src/clients/providers/aws.rs`](src/clients/providers/aws.rs), if it is a
+  service of AWS. Without that, nobody is told that dayzero ignores its variable.
+- `together` in [`scripts/check-features.sh`](scripts/check-features.sh), beside the other providers
+  of its capability. Without that, they are only built together in `full`.
+
+A client of a new kind also needs its line in `own_providers` in [`src/app/own.rs`](src/app/own.rs),
+or nobody watches the one that an app brings itself. If it has to finish something when the app
+stops, [`src/clients/close.rs`](src/clients/close.rs) needs one as well.

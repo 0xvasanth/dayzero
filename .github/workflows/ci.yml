@@ -1,0 +1,80 @@
+# Each job runs the commands that a developer runs, see "Working on dayzero" in the README.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # The test programs fill the disk of a runner otherwise.
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-features --all-targets --locked -- -D warnings
+      - run: cargo doc --all-features --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      # Returns once every service answers.
+      - run: docker compose up -d --wait --wait-timeout 180
+      - run: cargo test --all-features --locked
+        env:
+          # A test without its service fails, instead of being skipped.
+          DAYZERO_TEST_REQUIRE_SERVICES: 1
+      # The starter app, with only the features that it names.
+      - run: cargo test -p notes --locked
+        env:
+          DATABASE_URL: postgres://dayzero:dayzero@127.0.0.1:56432/dayzero
+      - if: failure()
+        run: docker compose logs --tail 100
+
+  minimum-rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.95 --profile minimal
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo +1.95 check --locked
+      - run: cargo +1.95 check --locked --all-features --all-targets
+
+  features:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target/features"
+      - run: scripts/check-features.sh
+
+  # Shows in the summary of the run when a change makes a usual app slower to build. It has no cache,
+  # which would hide that, and no limit, because the machines of GitHub differ.
+  build-time:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      # Bash counts up in SECONDS. The downloads come before, because they depend on the network.
+      - run: |
+          cargo fetch --locked
+          SECONDS=0
+          cargo build --locked --features axum,seaorm,postgres
+          echo "The first build with axum, seaorm and postgres took $SECONDS seconds." >> "$GITHUB_STEP_SUMMARY"

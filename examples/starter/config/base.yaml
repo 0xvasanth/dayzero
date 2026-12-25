@@ -1,0 +1,8 @@
+# What every environment shares. `NOTES_DATABASE_URL` is the variable for `url` in `database`, and
+# counts more than what stands here. Passwords and keys belong in variables.
+database:
+  url: postgres://notes@localhost:5432/notes
+redis:
+  url: redis://localhost:6379
+queue:
+  provider: redis

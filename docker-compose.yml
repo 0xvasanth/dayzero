@@ -1,0 +1,71 @@
+# The services that the tests talk to. `docker compose up -d --wait` returns once each answers.
+#
+# The ports are unusual, so that they stay out of the way of other projects. A digest names the
+# exact build that the tests passed with.
+name: dayzero-test
+services:
+  postgres:
+    image: postgres:17
+    environment: { POSTGRES_PASSWORD: dayzero, POSTGRES_USER: dayzero, POSTGRES_DB: dayzero }
+    ports: ["127.0.0.1:56432:5432"]
+    healthcheck:
+      # With an address, because the server that only sets up the database has none.
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, dayzero]
+      interval: 2s
+      retries: 30
+  redis:
+    image: redis:7
+    ports: ["127.0.0.1:56379:6379"]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 2s
+      retries: 30
+  # For the test that fills it up.
+  small-redis:
+    image: redis:7
+    command: ["redis-server", "--maxmemory", "4mb", "--maxmemory-policy", "noeviction"]
+    ports: ["127.0.0.1:56380:6379"]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 2s
+      retries: 30
+  # Stands in for AWS: S3, SQS, SES, KMS and CloudFront. This is 5.2.7.dev, which has no tag.
+  moto:
+    image: motoserver/moto@sha256:9d6a02f85c40484818cece7a5f54cb27ca4a5eabcfe395c8da1462dcd4997219
+    ports: ["127.0.0.1:56500:5000"]
+    healthcheck:
+      test: [CMD, curl, -fsS, "http://127.0.0.1:5000/moto-api/"]
+      interval: 2s
+      retries: 30
+  kafka:
+    image: redpandadata/redpanda:v26.3.2@sha256:ba4172f2ca0b196344b96a41e0ce557ddd3fab46523b0724df313ab87886ecdd
+    command:
+      - redpanda
+      - start
+      - --mode=dev-container
+      - --smp=1
+      - --memory=512M
+      - --kafka-addr=external://0.0.0.0:9092
+      - --advertise-kafka-addr=external://127.0.0.1:56092
+    ports: ["127.0.0.1:56092:9092"]
+    healthcheck:
+      test: [CMD, rpk, cluster, health]
+      interval: 2s
+      retries: 30
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.8
+    environment: { CLICKHOUSE_USER: dayzero, CLICKHOUSE_PASSWORD: dayzero, CLICKHOUSE_DB: dayzero }
+    ports: ["127.0.0.1:56123:8123"]
+    healthcheck:
+      test: [CMD, wget, -qO-, "http://127.0.0.1:8123/ping"]
+      interval: 2s
+      retries: 30
+  # Stands in for Google Cloud Storage.
+  gcs:
+    image: fsouza/fake-gcs-server:1.56.1@sha256:797ce226d62f947c009dc40246b30cfb456b8473d8241407f9d6f2c04e4d69ef
+    command: ["-scheme", "http", "-port", "4443", "-public-host", "127.0.0.1:56443"]
+    ports: ["127.0.0.1:56443:4443"]
+    healthcheck:
+      test: [CMD, wget, -qO-, "http://127.0.0.1:4443/_internal/healthcheck"]
+      interval: 2s
+      retries: 30

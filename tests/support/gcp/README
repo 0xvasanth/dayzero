@@ -1,0 +1,5 @@
+v4_signatures.json holds test cases that Google publishes for signed addresses of Cloud Storage. They
+come from storage/v1/v4_signatures.json in https://github.com/googleapis/conformance-tests and are
+licensed by Google LLC under the Apache License 2.0, see LICENSE-APACHE.
+
+Changed here: only the cases that dayzero has a use for, without the field expectedCanonicalRequest.

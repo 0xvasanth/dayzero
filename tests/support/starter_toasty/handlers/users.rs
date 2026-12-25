@@ -1,0 +1,20 @@
+//! Signing up, and finding out who is calling, as in the starter.
+
+use dayzero::prelude::*;
+use dayzero::toasty::Db;
+
+use super::super::db::service;
+use crate::schema::users::{NewUser, SignedUp};
+
+pub async fn sign_up(mut db: Db, Json(new): Json<NewUser>) -> Result<Json<SignedUp>> {
+    let user = service::users::create(&mut db, new.name).await?;
+    Ok(Json(user.into()))
+}
+
+pub async fn who_is_calling(mut db: Db, token: Token) -> Result<Option<Caller>> {
+    let Token(Some(token)) = token else {
+        return Ok(None);
+    };
+    let user = service::users::find_by_token(&mut db, token).await?;
+    Ok(user.map(|user| Caller::new(user.id.to_string()).permissions(["notes:write"])))
+}
