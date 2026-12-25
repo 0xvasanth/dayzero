@@ -1,0 +1,19 @@
+tests/seaorm_transactions.rs
+  s_7dbd0ff5c4a291::t_f2242eb8d7a164 134-137,159-163,170,242-243,264-266
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3fdec03cc5aa7e8eadb41573cd8755f1efba665f",
+  "prompts": {},
+  "sessions": {
+    "s_7dbd0ff5c4a291": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f6021a99-fea6-4cee-ad75-cf0a7c0166af",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "vasanth <itsparser@gmail.com>"
+    }
+  }
+}
