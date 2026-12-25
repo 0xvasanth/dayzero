@@ -131,7 +131,10 @@ async fn giving_up_an_inner_transaction_at_any_moment_loses_nothing_in_silence()
     };
     let (logs, _guard) = Logs::capture();
     let (mut went_on, mut undone) = (0, 0);
-    for most in 1.. {
+    let mut most = 1;
+    // On a busy machine, one poll can find several answers, so that a round never stops in between.
+    // Then another one follows.
+    for _ in 0..500 {
         let mut inner = None;
         let result = transaction(&db, async |tx| {
             let failed: Result<()> = transaction(tx, async |_| Err(Error::not_found("note"))).await;
@@ -153,13 +156,18 @@ async fn giving_up_an_inner_transaction_at_any_moment_loses_nothing_in_silence()
         assert!(is_right, "{most} polls: {result:?}, saved {saved:?}");
         if inner.is_some() {
             assert!(result.is_ok(), "{result:?}");
-            break;
+            if went_on > 0 && undone > 0 {
+                break;
+            }
+            most = 1;
+            continue;
         }
         *(if result.is_ok() {
             &mut went_on
         } else {
             &mut undone
         }) += 1;
+        most += 1;
     }
     assert!(went_on > 0, "most of the time only the inner one is undone");
     assert!(undone > 0, "no try gave up while the savepoint was made");
@@ -231,7 +239,8 @@ async fn a_transaction_on_another_connection_hides_nothing() {
         return;
     };
     let mut undone = 0;
-    for most in 1..=6 {
+    // More than one round for a busy machine, as above.
+    for most in (1..=6).cycle().take(300) {
         let result = transaction(&db, async |first| {
             add(first, 1).await?;
             let second = transaction(&db, async |second| {
@@ -252,6 +261,9 @@ async fn a_transaction_on_another_connection_hides_nothing() {
         };
         assert!(is_right, "{most} polls: {result:?}, saved {saved:?}");
         undone += i32::from(result.is_err());
+        if most == 6 && undone > 0 {
+            break;
+        }
     }
     assert!(undone > 0, "no try gave up while the savepoint was made");
 }
