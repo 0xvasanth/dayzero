@@ -65,6 +65,12 @@ fn app(name: &str) -> App {
         }
         "only jobs" => app.jobs(Jobs::new().on(GREET, greet)),
         #[cfg(feature = "sqs")]
+        "watches its queue" => {
+            let backlog = async || Err(Error::internal("too many jobs wait"));
+            app.jobs(Jobs::new().on(GREET, greet))
+                .health("queue", backlog)
+        }
+        #[cfg(feature = "sqs")]
         "has a new job" => app.jobs(Jobs::new().on(GREET, greet).on(WAVE, greet)),
         #[cfg(feature = "actix")]
         "runs on Actix" => app.server(dayzero::Actix),
@@ -105,6 +111,13 @@ fn app(name: &str) -> App {
             app.server(Axum)
                 .migrations(notes::Migrator)
                 .routes(Routes::new("/notes").get("/", ask, Access::Public))
+        }
+        #[cfg(feature = "toasty")]
+        "uses both ORMs" => {
+            let both = async |_: DbConn, _: dayzero::toasty::Db| "";
+            app.server(Axum)
+                .models(dayzero::toasty::schema::ModelSet::new())
+                .routes(Routes::new("/both").get("/", both, Access::Public))
         }
         "asks for a lot" => {
             let mine = async |_: State<u8>, _: Caller| "";
@@ -637,6 +650,23 @@ async fn check_names_the_queues_that_somebody_has_to_create() {
     assert_eq!(ended.out.matches("queue: ").count(), 1, "{}", ended.out);
 }
 
+/// A check of the app's own can have any name, and says nothing about the queues of the jobs.
+#[cfg(feature = "sqs")]
+#[tokio::test]
+async fn a_check_that_is_called_queue_does_not_hide_that_queues_are_missing() {
+    let Some((setup, key_prefix)) = with_sqs("watches its queue").await else {
+        return;
+    };
+    let missing = format!("do not exist, create them first: {key_prefix}-greet");
+    let ended = setup.run(&["check"]).await;
+    assert_contains(&ended.out, &["queue: too many jobs wait", &missing]);
+    assert_contains(&ended.err, &["not ready: queue. "]);
+    // The app can go on without its own check, but not without the queues.
+    let ended = setup.run(&["work"]).await;
+    assert_eq!(ended.code, Some(1), "{ended:?}");
+    assert_contains(&ended.err, &[&missing]);
+}
+
 /// SQS refuses every request for a job then. The app would say that all is well, and run nothing.
 #[cfg(feature = "sqs")]
 #[tokio::test]
@@ -706,6 +736,26 @@ async fn check_names_a_queue_that_does_not_answer_once() {
     let ended = setup.run(&["check"]).await;
     assert_contains(&ended.err, &["not ready: queue. "]);
     assert_eq!(ended.out.matches("queue: ").count(), 1, "{}", ended.out);
+}
+
+/// The pools of both ORMs are called `database`.
+#[cfg(feature = "toasty")]
+#[tokio::test]
+async fn check_names_the_database_of_both_orms_once() {
+    let away = "postgres://ann@127.0.0.1:1/notes";
+    let setup = Setup::new("uses both ORMs")
+        .var("NOTES_DATABASE_REQUIRED", "false")
+        .var("NOTES_DATABASE_CONNECT_TIMEOUT_SECS", 1);
+    let ended = setup.var("DATABASE_URL", away).run(&["check"]).await;
+    assert_contains(&ended.err, &["not ready: database. "]);
+
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let setup = Setup::new("uses both ORMs").var("DATABASE_URL", &db.config.url);
+    let ended = setup.run(&["check"]).await;
+    assert_eq!(ended.code, Some(0), "{ended:?}");
+    assert_eq!(ended.out.matches("database: ").count(), 1, "{}", ended.out);
 }
 
 #[tokio::test]

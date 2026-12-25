@@ -35,7 +35,7 @@ pub enum ProviderError {
     #[error("the claim `{0}` is reserved")]
     ReservedClaim(String),
     /// The client asked for a recent sign-in and the user's is older. Have them sign in
-    /// again.
+    /// again, and approve the same request.
     #[error("the user must sign in again")]
     LoginTooOld,
     /// The request does not match a registered client. It was changed after

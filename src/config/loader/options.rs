@@ -49,6 +49,10 @@ use crate::config::loader::variables::Dotenv;
 /// 5. `MYAPP_SECTION_FIELD`
 /// 6. `MYAPP__SECTION__FIELD`
 ///
+/// A header of the server or an option of Kafka is one setting in every spelling, such as
+/// `X-Frame-Options` and `x_frame_options`. In a map of your own, files have to agree on the key,
+/// and `MYAPP_NOTES_LIMITS_FREE_PLAN` changes the `free-plan` that a file has in `notes.limits`.
+///
 /// `base.yaml` is optional. The file of the environment is optional only in `development` and
 /// `test`: every other name without a file is taken for a misspelt one. In production, a
 /// password or key in a file is an error. A setting counts as one if its name ends in a word

@@ -45,6 +45,24 @@ pub(crate) fn is_secret_key(name: &str) -> bool {
     words.last().is_some_and(|word| SECRET_WORDS.contains(word))
 }
 
+/// Whether a value with this name must not be printed. This hides more than [`is_secret_key`] finds,
+/// since a value that is hidden for nothing does no harm.
+pub(crate) fn is_secret_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    [
+        "authorization",
+        "pass",
+        "pwd",
+        "secret",
+        "token",
+        "key",
+        "credential",
+        "signature",
+    ]
+    .iter()
+    .any(|word| name.contains(word))
+}
+
 /// Whether a value holds a secret whatever its setting is called: a URL with a password in
 /// it, or a pair such as `password=…` in a connection string or a list of headers.
 pub(crate) fn holds_secret(value: &str) -> bool {
@@ -79,7 +97,6 @@ fn url_holds_secret(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::redact::is_secret_name;
 
     /// What may not stand in a file must not be printed either.
     #[test]
@@ -141,6 +158,9 @@ mod tests {
             "postgres://notes@localhost/notes?sslmode=require",
             "redis://localhost:6379",
             "https://example.com/a?page=2",
+            "http://localhost:3000, http://[::1]:5173",
+            "https://a.example.com:8443 https://b.example.com\nhttps://c.example.com:8443",
+            "https://a.example.com:8443|https://b.example.com",
             "info,my_app::token=debug",
             "ada@example.com",
             "password=",

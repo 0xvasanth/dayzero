@@ -12,6 +12,7 @@ use crate::auth::jwt::unix_now;
 use crate::auth::oidc::Provider;
 use crate::auth::oidc::address::parse_redirect_uri;
 use crate::auth::oidc::random::random_token;
+use crate::auth::oidc::recent::is_recent;
 
 /// How far ahead the clock of the machine that signed the user in may be, in seconds.
 const CLOCK_DIFFERENCE_SECS: u64 = 60;
@@ -73,7 +74,10 @@ impl Provider {
 
     /// Let the client know who the user is: returns the URL to redirect them to.
     ///
-    /// Call this only for a user who signed in during this session and agreed.
+    /// Call this only for a user who signed in during this session and agreed. If the client asked
+    /// for a more recent sign-in with `max_age`, this fails with
+    /// [`LoginTooOld`](ProviderError::LoginTooOld). Have the user sign in again then, and approve
+    /// the same request: even with `max_age=0`, a sign-in made for it counts for ten minutes.
     pub async fn approve(
         &self,
         request: &AuthorizeRequest,
@@ -115,7 +119,7 @@ impl Provider {
             let signed_in = auth_time.ok_or(ProviderError::InvalidUser(
                 "the client set `max_age`, so call `signed_in_at`",
             ))?;
-            if now.saturating_sub(signed_in) > max_age {
+            if !is_recent(signed_in, request.began_at, max_age) {
                 return Err(ProviderError::LoginTooOld);
             }
         }

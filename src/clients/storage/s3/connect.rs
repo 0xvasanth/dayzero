@@ -54,7 +54,8 @@ impl S3 {
 
     /// Use an SDK client the app built. From the settings, only the bucket and what shapes the
     /// [public address](crate::storage::Storage::public_url) are used. If the client has no
-    /// limit on how long an attempt may take, the usual limits are added.
+    /// limit on how long an attempt may take, the usual limits are added. Its own limit stays, and
+    /// what takes longer, such as a large upload or a copy, gets more time on top.
     pub fn from_client(client: Client, section: &StorageConfig, config: &Config) -> Self {
         let client = match missing_limits(client.config().timeout_config()) {
             Some(limits) => {
@@ -73,7 +74,7 @@ impl S3 {
     }
 
     /// The SDK client, for what is not covered here. Each attempt at a request may take 10
-    /// seconds; large uploads need a longer limit.
+    /// seconds, unless the app built it with another limit; large uploads need a longer one.
     pub fn client(&self) -> &Client {
         &self.client
     }

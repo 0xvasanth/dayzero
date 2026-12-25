@@ -3,13 +3,13 @@
 use std::time::Duration;
 
 use aws_sdk_s3::Client;
-use aws_sdk_s3::config::RequestChecksumCalculation;
+use aws_sdk_s3::config::{Builder, RequestChecksumCalculation};
 use aws_sdk_s3::error::ProvideErrorMetadata;
 use aws_sdk_s3::primitives::ByteStream;
 use aws_sdk_s3::types::{ChecksumAlgorithm, CompletedMultipartUpload, CompletedPart};
 use futures::TryStreamExt;
 
-use crate::clients::providers::aws::{describe, time_limit};
+use crate::clients::providers::aws::{describe, longer_limits};
 use crate::clients::storage::s3::S3;
 use crate::clients::storage::s3::error::{failed, operation};
 use crate::clients::storage::{Content, StorageError};
@@ -81,7 +81,7 @@ impl S3 {
         bytes: Vec<u8>,
         content_type: &str,
     ) -> Result<(), StorageError> {
-        let limits = upload_limits(bytes.len());
+        let limits = upload_limits(&self.client, bytes.len());
         self.client
             .put_object()
             .bucket(&self.bucket)
@@ -152,7 +152,7 @@ impl Upload {
             });
         }
         let number = number as i32;
-        let limits = upload_limits(bytes.len());
+        let limits = upload_limits(&self.client, bytes.len());
         let sent = self
             .client
             .upload_part()
@@ -179,7 +179,7 @@ impl Upload {
     async fn complete(&mut self) -> Result<(), StorageError> {
         let parts = CompletedMultipartUpload::builder().set_parts(Some(self.parts.clone()));
         // Joining many parts can take S3 minutes.
-        let limits = time_limit(Duration::from_secs(300));
+        let limits = more_time(&self.client, Duration::from_secs(300));
         self.client
             .complete_multipart_upload()
             .bucket(&self.bucket)
@@ -187,7 +187,7 @@ impl Upload {
             .upload_id(&self.id)
             .multipart_upload(parts.build())
             .customize()
-            .config_override(aws_sdk_s3::Config::builder().timeout_config(limits))
+            .config_override(limits)
             .send()
             .await
             .map_err(|error| failed("put", &self.bucket, &self.key, &error))?;
@@ -236,9 +236,14 @@ fn part_size(length: Option<u64>) -> usize {
 }
 
 /// Time limits for a request with a body of `len` bytes.
-fn upload_limits(len: usize) -> aws_sdk_s3::config::Builder {
-    let upload_time = Duration::from_secs(len as u64 / MIN_UPLOAD_RATE);
-    aws_sdk_s3::Config::builder().timeout_config(time_limit(upload_time))
+fn upload_limits(client: &Client, len: usize) -> Builder {
+    more_time(client, Duration::from_secs(len as u64 / MIN_UPLOAD_RATE))
+}
+
+/// The time limits of the client, with `extra` time for one request.
+pub(super) fn more_time(client: &Client, extra: Duration) -> Builder {
+    let limits = longer_limits(client.config().timeout_config(), extra);
+    aws_sdk_s3::Config::builder().timeout_config(limits)
 }
 
 #[cfg(test)]

@@ -78,6 +78,7 @@ pub(crate) fn is_unavailable(error: &redis::RedisError) -> bool {
                     | ServerErrorKind::MasterDown
                     | ServerErrorKind::ReadOnly
                     | ServerErrorKind::TryAgain
+                    | ServerErrorKind::ClusterDown
             )
         )
 }

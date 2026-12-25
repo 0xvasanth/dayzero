@@ -6,23 +6,25 @@ use aws_sdk_s3::primitives::DateTime;
 use futures::stream;
 use jiff::Timestamp;
 
-use crate::clients::providers::aws::{describe, time_limit};
+use crate::clients::providers::aws::describe;
 use crate::clients::storage::s3::S3;
 use crate::clients::storage::s3::error::{failed, operation};
+use crate::clients::storage::s3::upload::more_time;
 use crate::clients::storage::{Content, FileInfo, StorageError, input};
 
 impl S3 {
     /// Copy a file to `to_key` in the bucket `to_bucket`, replacing any file there. S3 allows
-    /// at most 5 GiB. The copy must finish within 60 seconds.
+    /// at most 5 GiB. The copy must finish within 60 seconds. If the app built the SDK client, that
+    /// is 50 seconds more than the client allows for one attempt.
     pub async fn copy(&self, key: &str, to_bucket: &str, to_key: &str) -> Result<(), StorageError> {
-        let limits = time_limit(Duration::from_secs(50));
+        let limits = more_time(&self.client, Duration::from_secs(50));
         self.client
             .copy_object()
             .copy_source(format!("{}/{}", self.bucket, input::encode(key)))
             .bucket(to_bucket)
             .key(to_key)
             .customize()
-            .config_override(aws_sdk_s3::Config::builder().timeout_config(limits))
+            .config_override(limits)
             .send()
             .await
             .map_err(|error| match failed("copy", &self.bucket, key, &error) {

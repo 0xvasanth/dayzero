@@ -18,8 +18,8 @@ pub enum CacheKind {
 pub struct CacheConfig {
     /// Where the values are kept: `redis`.
     pub provider: CacheKind,
-    /// Starts every key, so that apps can share one Redis. Letters, digits, `-` and `_`. Empty
-    /// means the name of the app.
+    /// Every key starts with `{key_prefix:cache:`, so that apps can share one Redis. Letters,
+    /// digits, `-` and `_`. Empty means the name of the app.
     #[serde(default, deserialize_with = "name_or_empty")]
     pub key_prefix: String,
     /// Whether the app refuses to start when the cache does not answer. Otherwise it only logs a

@@ -107,7 +107,8 @@ async fn apps_that_share_a_redis_do_not_see_each_others_values() {
     let theirs = Cache::new(redis.clone(), common::unique("other"));
     mine.set("a", 1, MINUTE).await.unwrap();
     assert_eq!(theirs.get::<u32>("a").await.unwrap(), None);
-    let stored = redis.get(&format!("{prefix}:cache:a")).await.unwrap();
+    let stored = redis.get(&format!("{{{prefix}:cache:a}}:value")).await;
+    let stored = stored.unwrap();
     assert_eq!(stored.as_deref(), Some("1"));
 }
 
@@ -196,6 +197,52 @@ async fn a_slow_computation_is_not_started_twice() {
     let first = cache.get_or_compute("a", MINUTE, compute);
     let second = cache.get_or_compute("a", MINUTE, compute);
     assert_eq!(tokio::join!(first, second), (Ok(1), Ok(1)));
+}
+
+/// The lock is renewed while the value is computed. That may not take any time from it.
+#[tokio::test]
+async fn a_cache_that_goes_silent_does_not_hold_up_a_computation() {
+    let Some((cache, proxy)) = cache_behind_proxy().await else {
+        return;
+    };
+    let compute = || async {
+        proxy.set_silent(true);
+        let mut longest = Duration::ZERO;
+        // Past the first renewal, which waits a second for its answer.
+        for _ in 0..60 {
+            let before = Instant::now();
+            sleep(Duration::from_millis(50)).await;
+            longest = longest.max(before.elapsed());
+        }
+        Ok::<_, String>(longest)
+    };
+    let longest = cache.get_or_compute("a", MINUTE, compute).await.unwrap();
+    assert!(
+        longest < Duration::from_millis(700),
+        "stood for {longest:?}"
+    );
+}
+
+/// The first caller goes on renewing a lock that the change took away, and another one has now.
+#[tokio::test]
+async fn a_lost_lock_is_not_won_back_by_renewing_it() {
+    let Some(cache) = cache().await else { return };
+    let compute = |value: &'static str| async move {
+        sleep(Duration::from_millis(2500)).await;
+        Ok::<_, String>(value.to_owned())
+    };
+    let before = cache.get_or_compute("a", MINUTE, || compute("old"));
+    let after = async {
+        sleep(Duration::from_millis(500)).await;
+        cache.delete("a").await.unwrap();
+        cache.get_or_compute("a", MINUTE, || compute("new")).await
+    };
+    let (before, after) = tokio::join!(before, after);
+    assert_eq!(
+        (before.unwrap(), after.unwrap()),
+        ("old".into(), "new".into())
+    );
+    assert_eq!(cache.get("a").await.unwrap(), Some("new".to_owned()));
 }
 
 #[tokio::test]

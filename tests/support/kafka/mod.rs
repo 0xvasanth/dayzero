@@ -150,27 +150,33 @@ impl Fixture {
 
     /// The group's committed offset of each partition.
     pub async fn committed(&self, partitions: i32) -> Vec<Option<i64>> {
-        let (group, topic) = (self.config.group_id.clone(), self.topic.clone());
-        tokio::task::spawn_blocking(move || {
-            let consumer: BaseConsumer = ClientConfig::new()
-                .set("bootstrap.servers", brokers())
-                .set("group.id", group)
-                .create()
-                .unwrap();
-            let mut list = TopicPartitionList::new();
-            list.add_partition_range(&topic, 0, partitions - 1);
-            let found = consumer
-                .committed_offsets(list, Duration::from_secs(10))
-                .unwrap();
-            let offsets = found.elements().into_iter().map(|e| match e.offset() {
-                Offset::Offset(offset) => Some(offset),
-                _ => None,
-            });
-            offsets.collect()
-        })
-        .await
-        .unwrap()
+        committed(&self.config, &self.topic, partitions).await
     }
+}
+
+/// What the group in `config` has committed for each partition of `topic`.
+pub async fn committed(config: &KafkaConfig, topic: &str, partitions: i32) -> Vec<Option<i64>> {
+    let (brokers, group) = (config.brokers.join(","), config.group_id.clone());
+    let topic = topic.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let consumer: BaseConsumer = ClientConfig::new()
+            .set("bootstrap.servers", brokers)
+            .set("group.id", group)
+            .create()
+            .unwrap();
+        let mut list = TopicPartitionList::new();
+        list.add_partition_range(&topic, 0, partitions - 1);
+        let found = consumer
+            .committed_offsets(list, Duration::from_secs(10))
+            .unwrap();
+        let offsets = found.elements().into_iter().map(|e| match e.offset() {
+            Offset::Offset(offset) => Some(offset),
+            _ => None,
+        });
+        offsets.collect()
+    })
+    .await
+    .unwrap()
 }
 
 pub fn shutdown_within(grace_period: Duration) -> Shutdown {

@@ -74,10 +74,6 @@ impl HealthCheck {
         self
     }
 
-    pub(crate) fn is(&self, name: &str) -> bool {
-        self.name == name
-    }
-
     pub(crate) fn named(mut self, name: String) -> Self {
         self.name = name;
         self

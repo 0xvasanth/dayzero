@@ -4,6 +4,8 @@ mod client;
 mod connection;
 mod error;
 mod script;
+#[cfg(test)]
+pub(crate) mod slot;
 mod subscribe;
 
 pub use client::Redis;

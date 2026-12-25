@@ -46,8 +46,11 @@ impl fmt::Debug for AuthorizeParams {
 
 /// A checked authorization request, waiting for the user to sign in and agree.
 ///
-/// Keep it in the user's session while they do. The hints are the client's wishes and
-/// have not been acted on.
+/// Keep it in the user's session while they do: on the server, or in a cookie that is encrypted
+/// or signed. It also remembers when it began, so pass this one on. A second call of
+/// [`authorize`](crate::auth::oidc::Provider::authorize) after the sign-in begins a new request,
+/// for which that sign-in may be too old again. The hints are the client's wishes and have not
+/// been acted on.
 #[derive(Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct AuthorizeRequest {
@@ -79,6 +82,8 @@ pub struct AuthorizeRequest {
     pub display: Option<String>,
     /// The languages the user prefers.
     pub ui_locales: Option<String>,
+    /// When the provider got the request, by its own clock, in seconds since 1970.
+    pub(super) began_at: u64,
 }
 
 impl fmt::Debug for AuthorizeRequest {
@@ -122,8 +127,8 @@ impl SignedInUser {
         Ok(self)
     }
 
-    /// When the user signed in, in seconds since 1970. Needed if the client sets
-    /// `max_age`.
+    /// When the user signed in, in seconds since 1970: the time of the sign-in itself, not of
+    /// their consent. Needed if the client sets `max_age`.
     pub fn signed_in_at(mut self, unix_seconds: u64) -> Self {
         self.auth_time = Some(unix_seconds);
         self

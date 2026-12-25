@@ -3,14 +3,14 @@
 use std::future::ready;
 use std::rc::Rc;
 
-use actix_web::{HttpRequest, HttpResponse, Route, rt, web};
+use actix_web::{HttpMessage, HttpRequest, HttpResponse, Route, rt, web};
 use futures::StreamExt;
 use tokio::io::{AsyncWriteExt, duplex, split};
 use tokio_util::io::ReaderStream;
 
 use crate::server::adapters::actix::answer::{Asked, Begun, answer, append, status};
 use crate::server::adapters::actix::home::{self, Home, Inside};
-use crate::server::adapters::actix::request::{body, head, length};
+use crate::server::adapters::actix::request::{AfterLayers, body, head, length};
 use crate::server::routes::{Body, IntoResponse, Io, Service, Upgrade, is_websocket};
 
 /// The most bytes that wait in the pipe between Actix and a WebSocket.
@@ -51,8 +51,14 @@ const PIPE: usize = 64 << 10;
 pub fn service(service: &Service) -> Route {
     let home = home::set(service.home());
     // Counted for each thread, like `Home`.
+    let routes = Rc::new(service.without_layers());
     let service = Rc::new(service.clone());
-    web::to(move |request, payload| handle(Rc::clone(&service), home.clone(), request, payload))
+    web::to(move |request: HttpRequest, payload| {
+        // Native routes that have the address, but not the method, hand a request on.
+        let is_inside = request.extensions().contains::<AfterLayers>();
+        let service = if is_inside { &routes } else { &service };
+        handle(Rc::clone(service), home.clone(), request, payload)
+    })
 }
 
 async fn handle(

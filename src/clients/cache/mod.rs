@@ -14,7 +14,9 @@
 //! # How a value is stored
 //!
 //! This is part of what 1.0 promises: every later release reads what this one wrote. The value
-//! is JSON, without anything around it, under the key `{key_prefix}:cache:{key}`.
+//! is JSON, without anything around it. In an app with the key prefix `notes`, the value
+//! `note-count` has the key `{notes:cache:note-count}:value` in Redis. The braces belong to its
+//! name: they keep it together with its lock in a Redis cluster.
 
 mod client;
 mod error;

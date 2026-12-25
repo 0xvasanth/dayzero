@@ -79,15 +79,18 @@ pub(super) fn around(service: &Service, access: Access) -> Result<Next> {
     service.around(access, Next::new(move |request| end(request, access)))
 }
 
-/// Answer with `route`, which is registered at `path`, inside the layers of `around`.
+/// Answer with `route`, which is registered at `path`, inside the layers of `around`. The path is
+/// `None` as long as nobody knows it.
 pub(super) fn run(
     around: &Next,
     mut request: Request,
-    path: &str,
+    path: Option<&str>,
     route: Next,
 ) -> BoxFuture<'static, Response> {
     let matched = MatchedRoute::default();
-    matched.set(path);
+    if let Some(path) = path {
+        matched.set(path);
+    }
     request.extensions_mut().insert(matched);
     request.extensions_mut().insert(Route(route));
     around.clone().run(request)

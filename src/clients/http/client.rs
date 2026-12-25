@@ -63,7 +63,8 @@ impl Http {
         })
     }
 
-    /// The underlying client with our settings, for changes before it is built.
+    /// The underlying client with our settings, for changes before it is built. It unpacks
+    /// compressed answers if the app has that turned on in `reqwest`.
     pub(crate) fn builder(config: &HttpConfig) -> reqwest::ClientBuilder {
         reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(config.connect_timeout_secs))

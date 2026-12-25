@@ -1,18 +1,15 @@
 //! Writing CSV.
 
-use std::{
-    io, mem,
-    path::Path,
-    pin::Pin,
-    sync::{Arc, Mutex, PoisonError},
-    task::{Context, Poll},
-};
+use std::path::Path;
 
-use csv_async::{AsyncReaderBuilder, AsyncSerializer, AsyncWriterBuilder, ByteRecord, ErrorKind};
+use csv_async::{
+    AsyncReaderBuilder, AsyncSerializer, AsyncWriterBuilder, ByteRecord, ErrorKind, QuoteStyle,
+};
 use serde::Serialize;
 use tokio::io::AsyncWrite;
 
-use crate::files::csv::{Csv, CsvError};
+use crate::files::csv::sink::Sink;
+use crate::files::csv::{BYTE_ORDER_MARK, Csv, CsvError};
 use crate::files::file::Output;
 
 /// Writes records as CSV. Call [`finish`](Self::finish) at the end: without it, some
@@ -37,8 +34,11 @@ impl<W: AsyncWrite + Unpin> CsvWriter<W> {
     fn with_output(csv: &Csv, output: Output<W>) -> Result<Self, CsvError> {
         csv.check()?;
         let mut format = AsyncWriterBuilder::new();
-        // Records to be rewritten are first written in the default format.
-        if !needs_rewrite(csv) {
+        if needs_rewrite(csv) {
+            // First in the default format. With quotes around every cell, because `rewrite` would
+            // drop a byte order mark that begins its input.
+            format.quote_style(QuoteStyle::Always);
+        } else {
             format
                 .delimiter(csv.delimiter)
                 .quote(csv.quote)
@@ -70,13 +70,14 @@ impl<W: AsyncWrite + Unpin> CsvWriter<W> {
         // The sink is always ready, so this never waits.
         let result = self.serializer.serialize(record).await;
         result.map_err(|error| self.failure(error))?;
-        let encoded = self.sink.take();
+        let mut encoded = self.sink.take();
         if needs_rewrite(&self.csv) {
-            let encoded = self.rewrite(&encoded).await?;
-            self.output.buffer().extend_from_slice(&encoded);
-        } else {
-            self.output.buffer().extend_from_slice(&encoded);
+            encoded = self.rewrite(&encoded).await?;
         }
+        if self.records == 1 && encoded.starts_with(BYTE_ORDER_MARK) {
+            self.quote_first_cell(&mut encoded)?;
+        }
+        self.output.buffer().extend_from_slice(&encoded);
         let result = self.output.drain().await;
         result.map_err(|error| self.failure(error.into()))?;
         self.failed = false;
@@ -128,16 +129,34 @@ impl<W: AsyncWrite + Unpin> CsvWriter<W> {
                 } else if self.csv.quoting {
                     output.extend_from_slice(&quoted(&self.csv, &cell));
                 } else {
-                    return Err(CsvError::NotWritable {
-                        record: self.records,
-                        column: Some((index + 1).to_string()),
-                        message: "the cell needs quotes, but quoting is off".into(),
-                    });
+                    return Err(self.quotes_are_off(index));
                 }
             }
             output.push(b'\n');
         }
         Ok(output)
+    }
+
+    /// Put quotes around a cell that begins the file with a byte order mark, or it would be
+    /// taken for the mark of the file and dropped when somebody reads it.
+    fn quote_first_cell(&self, encoded: &mut Vec<u8>) -> Result<(), CsvError> {
+        if !self.csv.quoting {
+            return Err(self.quotes_are_off(0));
+        }
+        // It has no quotes yet, so nothing in it needs them, and it ends here.
+        let is_end = |byte: &u8| *byte == self.csv.delimiter || *byte == b'\n';
+        let end = encoded.iter().position(is_end).unwrap_or(encoded.len());
+        encoded.insert(end, self.csv.quote);
+        encoded.insert(0, self.csv.quote);
+        Ok(())
+    }
+
+    fn quotes_are_off(&self, index: usize) -> CsvError {
+        CsvError::NotWritable {
+            record: self.records,
+            column: Some((index + 1).to_string()),
+            message: "the cell needs quotes, but quoting is off".into(),
+        }
     }
 
     fn failure(&self, error: csv_async::Error) -> CsvError {
@@ -197,6 +216,8 @@ fn quoted(csv: &Csv, cell: &[u8]) -> Vec<u8> {
 }
 
 fn is_formula(cell: &[u8]) -> bool {
+    // Programs drop the mark if the cell comes to the start of a file.
+    let cell = cell.strip_prefix(BYTE_ORDER_MARK).unwrap_or(cell);
     let suspicious = matches!(
         cell.first(),
         Some(b'=' | b'+' | b'-' | b'@' | b'\t' | b'\r' | b'\n')
@@ -204,35 +225,4 @@ fn is_formula(cell: &[u8]) -> bool {
     // `-5` and `+1.5e3` are harmless, and must stay numbers.
     let is_number = || std::str::from_utf8(cell).is_ok_and(|cell| cell.parse::<f64>().is_ok());
     suspicious && !is_number()
-}
-
-/// Collects what the encoder writes. The encoder flushes in its destructor by blocking the
-/// thread, which could deadlock on a real writer but is harmless here.
-#[derive(Clone, Default)]
-struct Sink(Arc<Mutex<Vec<u8>>>);
-
-impl Sink {
-    fn take(&self) -> Vec<u8> {
-        mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
-    }
-}
-
-impl AsyncWrite for Sink {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        _: &mut Context<'_>,
-        data: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        let mut collected = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        collected.extend_from_slice(data);
-        Poll::Ready(Ok(data.len()))
-    }
-
-    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(Ok(()))
-    }
-
-    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(Ok(()))
-    }
 }

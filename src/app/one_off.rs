@@ -4,6 +4,7 @@ use std::mem;
 
 use crate::app::App;
 use crate::app::command::Command;
+use crate::app::health::fails;
 use crate::app::own::QUEUE;
 use crate::clients::Clients;
 use crate::clients::queue::Queue;
@@ -69,7 +70,8 @@ impl App {
         let checks = connected.first.checks.clone().into_iter();
         // The queues of the jobs are looked for last, so the line of the queue waits for that.
         let (mut last, first) = checks.partition::<Vec<_>, _>(|check| check.name == QUEUE);
-        let mut failed = print(&first);
+        let mut failed = Vec::new();
+        print(&first, &mut failed);
         // What the app adds itself may ask for these services.
         let own = match connected.first.is_healthy() {
             true => {
@@ -79,7 +81,7 @@ impl App {
             false => Ok(HealthReport { checks: vec![] }),
         };
         let added = own.map(|own| last.extend(own.checks));
-        failed.extend(print(&last));
+        print(&last, &mut failed);
         added?;
         if !failed.is_empty() {
             return Err(Error::start(format!(
@@ -101,24 +103,23 @@ impl App {
     }
 }
 
-/// One line for each service. Returns the names of those that failed.
-fn print(checks: &[CheckResult]) -> Vec<String> {
-    let mut failed = Vec::new();
-    let fails = |name: &str| {
-        let mut same = checks.iter().filter(|check| check.name == name);
-        same.any(|check| check.error.is_some())
-    };
-    for check in checks {
+/// One line for each service. Adds the names of those that failed.
+fn print(checks: &[CheckResult], failed: &mut Vec<String>) {
+    for (at, check) in checks.iter().enumerate() {
+        let is_same =
+            |other: &CheckResult| (&other.name, &other.error) == (&check.name, &check.error);
+        // Both ORMs open the same database, for example.
+        let is_said = checks[..at].iter().any(is_same);
         // A queue answers, and the queues of the jobs in it are missing.
-        if check.error.is_none() && fails(&check.name) {
+        let is_half = check.error.is_none() && fails(checks, &check.name);
+        if is_said || is_half {
             continue;
         }
         println!("{}: {}", check.name, check.error.as_deref().unwrap_or("ok"));
-        if check.error.is_some() {
+        if check.error.is_some() && !failed.contains(&check.name) {
             failed.push(check.name.clone());
         }
     }
-    failed
 }
 
 fn plural(count: u64, one: &str) -> String {

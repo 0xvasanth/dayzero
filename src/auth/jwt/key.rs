@@ -11,7 +11,12 @@ use serde_json::Value;
 use crate::auth::JwtError;
 
 const MIN_SECRET_LEN: usize = 32;
+/// What is wrong with a key that signatures cannot be made or checked with.
+pub(super) const UNUSABLE_KEY: &str =
+    "it is damaged, or not supported: use RSA of 2048 to 8192 bits, P-256 or Ed25519";
 const PEM_START: &str = "-----BEGIN";
+/// The field that every key in JSON (JWK) has. A `\` may stand in front of the second quote.
+const JWK_TYPE: &str = "\"kty";
 
 /// A key for signing or verifying tokens, with the one algorithm it may be used for.
 ///
@@ -39,6 +44,10 @@ impl JwtKey {
             let message = "this is a PEM key, not a shared secret";
             return Err(JwtError::invalid_key(&id, message));
         }
+        if contains(secret, JWK_TYPE) {
+            let message = "this is a key in JSON (JWK): give its PEM, or only the shared secret";
+            return Err(JwtError::invalid_key(&id, message));
+        }
         use_aws_lc();
         let unusable = |_| JwtError::invalid_key(&id, "the secret is not usable");
         let private = EncodingKey::from_secret(secret).map_err(unusable)?;
@@ -52,8 +61,8 @@ impl JwtKey {
         })
     }
 
-    /// A signing key from a PKCS#8 PEM private key: RSA of at least 2048 bits (RS256),
-    /// P-256 (ES256) or Ed25519 (EdDSA).
+    /// A signing key from a PKCS#8 PEM private key: RSA of 2048 to 8192 bits (RS256),
+    /// P-256 (ES256) or Ed25519 (EdDSA). Any other key is refused here.
     ///
     /// `openssl genpkey -algorithm ed25519` makes one, and so does
     /// `openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256`.
@@ -64,7 +73,8 @@ impl JwtKey {
             .or_else(|_| EncodingKey::from_ec_pem(pem).map(|key| (Algorithm::ES256, key)))
             .or_else(|_| EncodingKey::from_ed_pem(pem).map(|key| (Algorithm::EdDSA, key)))
             .map_err(|_| {
-                let message = "expected a PKCS#8 PEM private key, as `openssl genpkey` writes";
+                let message = "expected a PKCS#8 PEM private key, as `openssl genpkey` writes: \
+                               RSA of 2048 to 8192 bits, P-256 or Ed25519";
                 JwtError::invalid_key(&id, message)
             })?;
         Self::from_private(id, algorithm, private)
@@ -82,12 +92,14 @@ impl JwtKey {
             .map(|key| (Algorithm::RS256, key))
             .or_else(|_| DecodingKey::from_ec_pem(pem).map(|key| (Algorithm::ES256, key)))
             .or_else(|_| DecodingKey::from_ed_pem(pem).map(|key| (Algorithm::EdDSA, key)))
-            .map_err(|_| JwtError::invalid_key(&id, "expected a PEM public key"))?;
+            .map_err(|_| {
+                let message =
+                    "expected a PEM public key: RSA of 2048 to 8192 bits, P-256 or Ed25519";
+                JwtError::invalid_key(&id, message)
+            })?;
         use_aws_lc();
-        let jwk = Jwk::from_decoding_key(&public, Some(algorithm)).map_err(|_| {
-            let message = "the public key is damaged or of an unsupported type";
-            JwtError::invalid_key(&id, message)
-        })?;
+        let jwk = Jwk::from_decoding_key(&public, Some(algorithm))
+            .map_err(|_| JwtError::invalid_key(&id, UNUSABLE_KEY))?;
         Self::from_jwk(id, algorithm, jwk, None)
     }
 
@@ -138,11 +150,8 @@ impl JwtKey {
         private: EncodingKey,
     ) -> Result<Self, JwtError> {
         use_aws_lc();
-        let jwk = Jwk::from_encoding_key(&private, algorithm).map_err(|_| {
-            let message =
-                "expected RSA of 2048 bits or more, P-256 or Ed25519, as `openssl genpkey` writes";
-            JwtError::invalid_key(&id, message)
-        })?;
+        let jwk = Jwk::from_encoding_key(&private, algorithm)
+            .map_err(|_| JwtError::invalid_key(&id, UNUSABLE_KEY))?;
         Self::from_jwk(id, algorithm, jwk, Some(private))
     }
 }

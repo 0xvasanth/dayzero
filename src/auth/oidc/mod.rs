@@ -45,6 +45,7 @@ mod jwks;
 mod metadata;
 mod provider;
 mod random;
+mod recent;
 
 pub use client::{Login, LoginCallback, OidcClient, OidcConfig, PendingLogin, Tokens};
 pub use error::OidcError;

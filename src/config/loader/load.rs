@@ -4,12 +4,13 @@ use serde::de::DeserializeOwned;
 
 use crate::config::loader::error::{Error, Mistake};
 use crate::config::loader::file_check::FileCheck;
+use crate::config::loader::merge::Above;
 use crate::config::loader::options::Loader;
 use crate::config::loader::probe::probe;
 use crate::config::loader::read::Reader;
 use crate::config::loader::report::Report;
 use crate::config::loader::schema::{Schema, dayzero_setting};
-use crate::config::loader::tree::{Leaves, empty, merge};
+use crate::config::loader::tree::{Leaves, empty};
 use crate::config::loader::variables::Variables;
 use crate::config::{Config, Environment, LogConfig, OwnSections};
 
@@ -111,7 +112,7 @@ impl Loader {
         });
         let environment = name.as_deref().map(Environment::new).unwrap_or_default();
 
-        let found = self.read_files(name.as_deref(), &aliases, &mut leaves, &mut report);
+        let found = self.read_files(name.as_deref(), &aliases, schema, &mut leaves, &mut report);
         for (file, tree) in found.files.iter().zip(&found.trees) {
             let check = FileCheck {
                 prefix: &self.prefix,
@@ -125,10 +126,14 @@ impl Loader {
         }
         let from_variables =
             self.variable_trees(&variables, schema, &aliases, &mut leaves, &mut report);
-        let trees = found.trees.into_iter().chain(from_variables);
+        let from_files = found.trees.into_iter().map(|tree| (tree, Above::File));
+        let from_variables = from_variables.map(|tree| (tree, Above::Variables));
+        let trees = from_files.chain(from_variables);
 
         let mut reader = Reader {
-            tree: trees.fold(empty(), merge),
+            tree: trees.fold(empty(), |below, (above, kind)| {
+                schema.merge(&[], below, above, kind)
+            }),
             leaves,
             files: &found.files,
             schema,

@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use aws_sdk_sqs::types::{Message, MessageSystemAttributeName};
 
-use crate::clients::providers::aws::time_limit;
+use crate::clients::providers::aws::longer_limits;
 use crate::clients::queue::sqs::error::{queue_error, settle_error};
 use crate::clients::queue::sqs::lease::latest_start;
 use crate::clients::queue::sqs::queue::{MAX_BATCH, SqsQueue};
@@ -66,7 +66,8 @@ impl SqsQueue {
             )));
         }
         // SQS holds the request open while it waits.
-        let limits = time_limit(Duration::from_secs(wait));
+        let limits = self.client().config().timeout_config();
+        let limits = longer_limits(limits, Duration::from_secs(wait));
         let request = self
             .client()
             .receive_message()

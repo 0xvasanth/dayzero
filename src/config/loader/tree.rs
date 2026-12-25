@@ -6,7 +6,9 @@
 
 use serde_json::{Map, Value};
 
+use crate::config::loader::merge::Above;
 use crate::config::loader::names::Path;
+use crate::config::loader::schema::Schema;
 
 /// One value, as written.
 #[derive(Clone)]
@@ -75,20 +77,6 @@ pub(crate) fn empty() -> Value {
     Value::Object(Map::new())
 }
 
-/// Puts one source over another, setting by setting. A list takes the place of a whole list.
-pub(crate) fn merge(below: Value, above: Value) -> Value {
-    match (below, above) {
-        (Value::Object(mut below), Value::Object(above)) => {
-            for (key, value) in above {
-                let slot = below.entry(key).or_insert(Value::Null);
-                *slot = merge(slot.take(), value);
-            }
-            Value::Object(below)
-        }
-        (_, above) => above,
-    }
-}
-
 /// The node at `path`.
 pub(crate) fn lookup<'a>(tree: &'a Value, path: &[String]) -> Option<&'a Value> {
     path.iter().try_fold(tree, |node, key| match node {
@@ -136,7 +124,7 @@ pub(crate) fn replace(tree: &mut Value, path: &[String], value: Value) {
 }
 
 /// Moves whatever is at `old` to `new`. What `new` already holds wins.
-pub(crate) fn rename(tree: &mut Value, old: &[String], new: &[String]) {
+pub(crate) fn rename(tree: &mut Value, old: &[String], new: &[String], schema: &Schema) {
     // `log: debug` can become `log.level`, but a `log` section is already new-style.
     let nested = new.starts_with(old);
     if nested && lookup(tree, old).is_some_and(Value::is_object) {
@@ -149,7 +137,7 @@ pub(crate) fn rename(tree: &mut Value, old: &[String], new: &[String]) {
     for key in new.iter().rev() {
         wrapped = Value::Object(Map::from_iter([(key.clone(), wrapped)]));
     }
-    *tree = merge(wrapped, std::mem::take(tree));
+    *tree = schema.merge(&[], wrapped, std::mem::take(tree), Above::File);
 }
 
 /// Removes the value at `path`, along with sections that leaves empty.

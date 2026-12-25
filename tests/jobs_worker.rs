@@ -450,6 +450,8 @@ struct Flaky {
     inner: MemoryQueue,
     failing_receives: AtomicU32,
     failing_finishes: AtomicU32,
+    /// Until when the end of a job does not reach the queue.
+    no_finish_before: Option<Instant>,
     /// How often the end of a job reaches the queue, and its answer does not come back.
     lost_answers: AtomicU32,
     lose_leases: bool,
@@ -503,6 +505,12 @@ impl QueueProvider for Flaky {
     }
     async fn finish(&self, job: &str, leased: &LeasedJob) -> Result<(), QueueError> {
         fail(&self.failing_finishes)?;
+        if self
+            .no_finish_before
+            .is_some_and(|end| Instant::now() < end)
+        {
+            return Err(QueueError::Unavailable("down".into()));
+        }
         if self.lose_leases {
             return Err(QueueError::LeaseLost("gone".into()));
         }
@@ -547,6 +555,38 @@ async fn an_unreachable_queue_is_tried_again() {
         .run(&shutdown, work)
         .await;
     assert_eq!(left(&*provider).await, 0, "finishing was not repeated");
+}
+
+/// The pauses grow, and a pause past the end of the lease would leave the queue without an answer.
+#[tokio::test(start_paused = true)]
+async fn a_queue_that_is_back_before_the_lease_ends_still_hears_what_is_done() {
+    const JOBS: u32 = 20;
+    let config = JobsConfig {
+        concurrency: JOBS as usize,
+        ..JobsConfig::default()
+    };
+    let lease = Duration::from_secs(config.lease_secs);
+    let queue = Queue::new(Flaky {
+        no_finish_before: Some(Instant::now() + lease * 8 / 9),
+        ..Flaky::default()
+    });
+    for _ in 0..JOBS {
+        queue.send(WORK, "x".into()).await.unwrap();
+    }
+    let (shutdown, runs) = (shutdown(), Arc::new(AtomicU32::new(0)));
+    let (stop, counted) = (shutdown.clone(), Arc::clone(&runs));
+    let looping = worker(&queue, &config);
+    let run = tokio::spawn(async move {
+        let work = move |_| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            async { Ok::<_, String>(()) }
+        };
+        looping.run(&stop, work).await;
+    });
+    sleep(lease * 3).await;
+    shutdown.trigger();
+    run.await.unwrap();
+    assert_eq!(runs.load(Ordering::SeqCst), JOBS, "some ran again");
 }
 
 /// Asked again, a queue such as Redis no longer knows the job, and says that the lease is lost.

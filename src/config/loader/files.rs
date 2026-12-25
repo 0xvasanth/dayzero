@@ -9,6 +9,7 @@ use crate::config::loader::alias::{Alias, rename_keys};
 use crate::config::loader::error::Mistake;
 use crate::config::loader::options::Loader;
 use crate::config::loader::report::Report;
+use crate::config::loader::schema::Schema;
 use crate::config::loader::tree::Leaves;
 use crate::config::loader::variables::Variables;
 use crate::config::loader::yaml::YamlFile;
@@ -63,6 +64,7 @@ impl Loader {
         &self,
         environment: Option<&str>,
         aliases: &[Alias],
+        schema: &Schema,
         leaves: &mut Leaves,
         report: &mut Report,
     ) -> Files {
@@ -90,7 +92,7 @@ impl Loader {
             };
             match file.tree(found.files.len(), leaves) {
                 Ok(mut tree) => {
-                    rename_keys(&mut tree, aliases);
+                    rename_keys(&mut tree, aliases, schema);
                     found.files.push(file);
                     found.trees.push(tree);
                 }

@@ -20,7 +20,7 @@ use futures::StreamExt;
 use rdkafka::mocking::MockCluster;
 use rdkafka::types::{RDKafkaApiKey, RDKafkaRespErr};
 use serde::{Deserialize, Deserializer};
-use support::{LIMIT, Seen, eventually, fixture, odd_header, shutdown_within};
+use support::{LIMIT, Seen, committed, eventually, fixture, odd_header, shutdown_within};
 use tokio::{
     sync::Notify,
     time::{sleep, timeout},
@@ -972,6 +972,48 @@ async fn a_broker_that_refuses_is_not_asked_without_a_pause() {
             () = a_second_of_it => {}
         }
         assert!(count() < 40, "{says}: {} times in a second", count());
+    }
+}
+
+/// The usual pause after a refusal is longer here than all the time there is for the last commit.
+#[tokio::test]
+async fn shutdown_commits_what_was_refused_before_but_does_not_wait_for_ever() {
+    // Once while the consumer runs and once more at the end, or always.
+    for (refusals, expected) in [(2, Some(1)), (10_000, None)] {
+        let cluster = MockCluster::new(1).unwrap();
+        cluster.create_topic("t", 1, 1).unwrap();
+        let config = KafkaConfig {
+            brokers: vec![cluster.bootstrap_servers()],
+            group_id: "g".into(),
+            request_timeout_secs: 3,
+            first_pause_ms: 30_000,
+            ..Default::default()
+        };
+        let producer = KafkaProducer::connect(&config).await.unwrap();
+        let record = KafkaRecord::json("t", &0).unwrap();
+        producer.send(record).await.unwrap();
+        let refused = RDKafkaRespErr::RD_KAFKA_RESP_ERR_TOPIC_AUTHORIZATION_FAILED;
+        cluster.request_errors(RDKafkaApiKey::OffsetCommit, &vec![refused; refusals]);
+
+        let consumer = KafkaConsumer::connect(&config, &["t"]).await.unwrap();
+        let (logs, _guard) = support::common::Logs::capture();
+        let count = || logs.text().matches("not committed, trying again").count();
+        let shutdown = long_grace();
+        let run = consumer.run(&shutdown, |_: KafkaMessage<u64>| async { Outcome::Ok(()) });
+        let stop = async {
+            eventually("the first refusal", async || (count() > 0).then_some(())).await;
+            shutdown.trigger();
+            Instant::now()
+        };
+        let (ended, stopping) = timeout(LIMIT, async { tokio::join!(run, stop) })
+            .await
+            .unwrap();
+        ended.unwrap();
+        let took = stopping.elapsed();
+        assert!(took < Duration::from_secs(5), "{refusals}: {took:?}");
+        assert!(count() <= 20, "{refusals}: {} tries", count());
+
+        assert_eq!(committed(&config, "t", 1).await, [expected], "{refusals}");
     }
 }
 

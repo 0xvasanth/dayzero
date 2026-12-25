@@ -4,6 +4,7 @@ use std::{io, path::Path, pin::Pin};
 
 use futures::{StreamExt, stream};
 use serde::{Serialize, de::DeserializeOwned};
+use serde_json::ser::{Formatter, Serializer};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, BufReader};
 
 use crate::error::is_json;
@@ -101,7 +102,11 @@ impl<W: AsyncWrite + Unpin> JsonLinesWriter<W> {
         }
     }
 
-    /// Write one item.
+    /// Write one item, which is always one line.
+    ///
+    /// A line break inside a text is escaped, and one between the values of a
+    /// `serde_json::value::RawValue` becomes a space. U+2028 stays as it is, although some programs
+    /// take it for a line break. NaN and infinity become `null`, because JSON has no such numbers.
     pub async fn write<T: Serialize + ?Sized>(&mut self, item: &T) -> Result<(), JsonError> {
         if self.failed {
             return Err(JsonError::Failed);
@@ -110,8 +115,8 @@ impl<W: AsyncWrite + Unpin> JsonLinesWriter<W> {
         self.failed = true;
         self.items += 1;
         let number = self.items;
-        // Line breaks inside strings are escaped, so this is always one line.
-        serde_json::to_writer(self.output.buffer(), item)
+        let mut serializer = Serializer::with_formatter(self.output.buffer(), OneLine);
+        item.serialize(&mut serializer)
             .map_err(|_| JsonError::NotWritable { item: number })?;
         self.output.buffer().push(b'\n');
         let result = self.output.drain().await;
@@ -156,5 +161,20 @@ impl JsonLinesWriter<tokio::fs::File> {
                 error,
             }),
         }
+    }
+}
+
+/// Writes as `serde_json` does without white space, also what comes as finished JSON.
+struct OneLine;
+
+impl Formatter for OneLine {
+    /// Only a `RawValue` comes here, with the text of whoever wrote it. Its line breaks are all
+    /// between two values, because JSON does not allow one in a text, so a space means the same.
+    fn write_raw_fragment<W>(&mut self, writer: &mut W, fragment: &str) -> io::Result<()>
+    where
+        W: io::Write + ?Sized,
+    {
+        let one_line = fragment.replace(['\r', '\n'], " ");
+        writer.write_all(one_line.as_bytes())
     }
 }

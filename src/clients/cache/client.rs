@@ -3,7 +3,6 @@
 use std::{
     any::type_name,
     future::Future,
-    pin::pin,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -58,8 +57,8 @@ impl Cache {
         Ok(Self::new(redis, &section.key_prefix))
     }
 
-    /// Use a connection that is already open. Every key starts with `key_prefix`, so that apps can
-    /// share one Redis.
+    /// Use a connection that is already open. Every key starts with `{key_prefix:cache:`, so that
+    /// apps can share one Redis.
     pub fn new(redis: Redis, key_prefix: impl Into<String>) -> Self {
         Self {
             entries: Entries::new(redis, key_prefix.into()),
@@ -180,15 +179,16 @@ impl Cache {
         ttl: Duration,
         compute: impl Future<Output = Result<T, E>>,
     ) -> Result<T, E> {
-        let mut compute = pin!(compute);
-        let result = loop {
-            tokio::select! {
-                result = &mut compute => break result,
-                () = sleep(LOCK_LEASE / 3) => {
+        let result = tokio::select! {
+            result = compute => result,
+            // Beside it, because a cache that does not answer may not hold it up.
+            never = async {
+                loop {
+                    sleep(LOCK_LEASE / 3).await;
                     // If this fails, another caller computes the value as well.
                     let _ = self.entries.renew(key, token).await;
                 }
-            }
+            } => never,
         };
         let text = result.as_ref().ok().map(write);
         let kept = match text {

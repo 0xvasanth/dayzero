@@ -9,7 +9,7 @@ use std::sync::{Arc, atomic::Ordering};
 use dayzero::json::{Json, JsonArray, JsonError};
 use futures::{StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::{Value, json};
+use serde_json::{Value, json, value::RawValue};
 use support::{Endless, Full, Pieces, names};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -396,6 +396,51 @@ async fn written_lines_read_back_and_replace_a_file_only_when_finished() {
             .unwrap()
             .starts_with("{\"id\":0,")
     );
+}
+
+/// `RawValue` keeps the text of whoever wrote it. So an array becomes lines without being decoded.
+#[tokio::test]
+async fn raw_json_over_several_lines_is_written_as_one() {
+    let input = "[\r\n  {\r\n    \"id\": 1,\n\n    \"name\": \"a\\nb \u{2028}\"\r  },\n  [\n  ],\n  -2.50\n]";
+    let mut writer = Json::default().lines_writer(Vec::new());
+    let mut items = Json::default().array::<Box<RawValue>>(input.as_bytes());
+    while let Some(item) = items.try_next().await.unwrap() {
+        writer.write(&item).await.unwrap();
+        writer.write(&("inside", &item)).await.unwrap();
+    }
+    let written = String::from_utf8(writer.finish().await.unwrap()).unwrap();
+    assert_eq!(written.matches(['\r', '\n']).count(), 6, "{written}");
+
+    let lines = Json::default().lines::<Value>(written.as_bytes());
+    let lines: Vec<_> = lines.try_collect().await.unwrap();
+    let object = json!({"id": 1, "name": "a\nb \u{2028}"});
+    let expected = [
+        object.clone(),
+        json!(["inside", object]),
+        json!([]),
+        json!(["inside", []]),
+        json!(-2.5),
+        json!(["inside", -2.5]),
+    ];
+    assert_eq!(lines, expected);
+
+    // Read as raw values, the lines are what was written, digit for digit.
+    let lines = Json::default().lines::<Box<RawValue>>(written.as_bytes());
+    let lines: Vec<_> = lines.try_collect().await.unwrap();
+    assert_eq!(lines[4].get(), "-2.50");
+}
+
+#[tokio::test]
+async fn numbers_that_json_does_not_have_are_written_as_null() {
+    let mut writer = Json::default().lines_writer(Vec::new());
+    let numbers = [1.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
+    writer.write_all(&numbers).await.unwrap();
+    let written = writer.finish().await.unwrap();
+    assert_eq!(written, b"1.5\nnull\nnull\nnull\n");
+
+    let lines = Json::default().lines::<Option<f64>>(&written[..]);
+    let lines: Vec<_> = lines.try_collect().await.unwrap();
+    assert_eq!(lines, [Some(1.5), None, None, None]);
 }
 
 #[tokio::test]

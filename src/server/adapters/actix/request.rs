@@ -1,5 +1,8 @@
 //! From a request of Actix to one of dayzero.
 
+use std::pin::Pin;
+use std::task::{Context, Poll, ready};
+
 use actix_web::dev::Payload;
 use actix_web::http::Version;
 use actix_web::http::header::HeaderMap;
@@ -7,6 +10,7 @@ use actix_web::rt;
 use actix_web::{HttpMessage, HttpRequest};
 use bytes::{Bytes, BytesMut};
 use futures::{FutureExt, StreamExt, stream};
+use http_body::{Frame, SizeHint};
 use tokio::sync::mpsc;
 
 use crate::error::ErrorCode;
@@ -78,14 +82,17 @@ pub(super) async fn body(request: &HttpRequest, mut payload: Payload) -> Body {
                 return Body::from_stream(stream::iter([error]));
             }
             Some(None) => return start.freeze().into(),
-            None => return streamed(start.freeze(), payload),
+            None => {
+                let length = length(request).map(|length| length as u64);
+                return streamed(start.freeze(), payload, length);
+            }
         }
     }
 }
 
 /// Actix's payload stays on its thread, and dayzero's bodies may move. A channel of one chunk
 /// joins them, so that a slow handler slows the client down.
-fn streamed(start: Bytes, mut payload: Payload) -> Body {
+fn streamed(start: Bytes, mut payload: Payload, length: Option<u64>) -> Body {
     let (sender, receiver) = mpsc::channel::<Result<Bytes, BoxError>>(1);
     if !start.is_empty() {
         // The channel is new, so there is room for it.
@@ -104,12 +111,36 @@ fn streamed(start: Bytes, mut payload: Payload) -> Body {
             }
         }
     });
-    from_channel(receiver)
+    Body::new(Channel {
+        receiver,
+        left: length,
+    })
 }
 
-pub(super) fn from_channel(receiver: mpsc::Receiver<Result<Bytes, BoxError>>) -> Body {
-    Body::from_stream(stream::unfold(receiver, |mut receiver| async move {
-        let chunk = receiver.recv().await?;
-        Some((chunk, receiver))
-    }))
+/// A body whose chunks come through a channel.
+pub(super) struct Channel {
+    pub receiver: mpsc::Receiver<Result<Bytes, BoxError>>,
+    /// How many bytes are still to come, if that is known.
+    pub left: Option<u64>,
+}
+
+impl http_body::Body for Channel {
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        let chunk = ready!(self.receiver.poll_recv(cx));
+        if let (Some(Ok(chunk)), Some(left)) = (&chunk, &mut self.left) {
+            *left = left.saturating_sub(chunk.len() as u64);
+        }
+        Poll::Ready(chunk.map(|chunk| chunk.map(Frame::data)))
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.left
+            .map_or_else(SizeHint::default, SizeHint::with_exact)
+    }
 }

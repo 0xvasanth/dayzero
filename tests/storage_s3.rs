@@ -2,6 +2,8 @@
 //! `storage_providers.rs`.
 #![cfg(feature = "s3")]
 
+#[path = "support/aws/limits.rs"]
+mod limits;
 #[path = "support/http/mod.rs"]
 mod server;
 #[path = "support/storage/mod.rs"]
@@ -16,6 +18,7 @@ use bytes::Bytes;
 use dayzero::config::{AwsOverride, Config, StorageConfig, StorageKind};
 use dayzero::storage::{Content, S3, Storage, StorageError, StorageProvider};
 use futures::{StreamExt, stream};
+use limits::{Limits, of_the_app};
 use server::{Recorded, Reply, Server};
 use storage::{http, s3_section};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -186,17 +189,48 @@ async fn public_addresses_follow_the_settings() {
         assert_eq!(s3.public_url("a/1.png").unwrap(), expected);
     }
 
-    let mut china = Config::default();
-    china.aws.region = "cn-north-1".into();
     let section = StorageConfig {
         bucket: "pics".into(),
         ..StorageConfig::new(StorageKind::S3)
     };
-    let s3 = S3::connect(&section, &china).await.unwrap();
-    assert_eq!(
-        s3.public_url("a/1.png").unwrap(),
-        "https://pics.s3.cn-north-1.amazonaws.com.cn/a/1.png"
-    );
+    for (region, domain) in [
+        ("cn-north-1", "amazonaws.com.cn"),
+        ("eusc-de-east-1", "amazonaws.eu"),
+    ] {
+        let s3 = in_region(&section, region).await;
+        assert_eq!(
+            s3.public_url("a/1.png").unwrap(),
+            format!("https://pics.s3.{region}.{domain}/a/1.png")
+        );
+    }
+}
+
+/// The shared section names the region.
+async fn in_region(section: &StorageConfig, region: &str) -> S3 {
+    let mut shared = Config::default();
+    shared.aws.region = region.into();
+    S3::connect(section, &shared).await.unwrap()
+}
+
+/// S3 refuses a policy whose resource is in another partition than the bucket.
+#[tokio::test]
+async fn a_public_bucket_is_named_as_its_partition_does() {
+    let server = Server::start(|_, _| Reply::status(204)).await;
+    let section = s3_section(&server.url, "pics");
+    for (region, partition) in [
+        ("eu-west-1", "aws"),
+        ("us-gov-west-1", "aws-us-gov"),
+        ("eusc-de-east-1", "aws-eusc"),
+        ("us-isob-east-1", "aws-iso-b"),
+    ] {
+        let s3 = in_region(&section, region).await;
+        s3.allow_public_read().await.unwrap();
+        let policy = server.requests().pop().unwrap().json();
+        assert_eq!(
+            policy["Statement"][0]["Resource"][0],
+            format!("arn:{partition}:s3:::pics/*")
+        );
+    }
 }
 
 /// The credential chain reads the environment, so it runs in a child process with its own.
@@ -441,6 +475,33 @@ async fn an_upload_in_parts_announces_the_checksum_of_its_parts() {
             assert_eq!(complete.text().contains(checksum), announced.is_some());
         }
     }
+}
+
+/// What takes long gets more time on top of what the app allows, and never less.
+#[tokio::test]
+async fn an_sdk_client_that_the_app_built_keeps_its_time_limits() {
+    let server = Server::start(|request, _| match request.header("x-amz-copy-source") {
+        Some(_) => Reply::status(200).body("<CopyObjectResult><ETag>e</ETag></CopyObjectResult>"),
+        None => upload_in_parts(request),
+    })
+    .await;
+    let section = s3_section(&server.url, "b");
+    let usual = S3::connect(&section, &Config::default()).await.unwrap();
+    let limits = Limits::default();
+    let sdk = usual.client().config().to_builder();
+    let sdk = sdk.timeout_config(of_the_app()).interceptor(limits.clone());
+    let sdk = aws_sdk_s3::Client::from_conf(sdk.build());
+    let s3 = S3::from_client(sdk, &section, &Config::default());
+    let files = Storage::new(s3.clone());
+    files.put("small", "x").await.unwrap();
+    s3.copy("small", "b", "copy").await.unwrap();
+    // Four requests: to start, for two parts, and to join them.
+    files.put("large", vec![1; 9 * MIB]).await.unwrap();
+    files.delete("small").await.unwrap();
+
+    let parts = [120 + 8 * 16, 120 + 16];
+    let expected = [120, 120 + 50, 120, parts[0], parts[1], 120 + 300, 120];
+    assert_eq!(limits.attempts(), expected);
 }
 
 /// The caller can also leave while the parts of a failed upload are being removed.

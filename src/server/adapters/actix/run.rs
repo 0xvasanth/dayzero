@@ -80,8 +80,8 @@ fn start(
     let routes = app.service;
     let server = HttpServer::new(move || {
         let home = home::set(routes.home());
-        let groups = Rc::new(Groups::new(Arc::clone(&list), home));
-        let scopes = groups.scopes(&routes);
+        let groups = Rc::new(Groups::new(Arc::clone(&list), routes.clone(), home));
+        let scopes = groups.scopes();
         let has_groups = !scopes.is_empty();
         App::new()
             .app_data(open.clone())

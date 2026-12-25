@@ -204,7 +204,8 @@ impl App {
     /// Watch a service of your own. Its state shows at the address `/health`, and is `failing`
     /// while `check` returns an error or takes longer than two seconds. The app starts and goes on
     /// taking requests without it, so `/health/ready`, which a load balancer asks, does not
-    /// change. To insist on a service, ask it in [`on_start`](Self::on_start).
+    /// change. To insist on a service, ask it in [`on_start`](Self::on_start). Several checks of
+    /// one name show as one, which is `failing` while any of them is.
     pub fn health<Args: 'static>(
         mut self,
         name: impl Into<String>,

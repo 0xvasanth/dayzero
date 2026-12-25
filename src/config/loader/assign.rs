@@ -1,17 +1,19 @@
 //! Finding the setting that each variable supplies.
 
 use std::cmp::Reverse;
+use std::collections::BTreeMap;
 
 use serde_json::Value;
 
 use crate::config::loader::alias::{Alias, Old};
 use crate::config::loader::error::Mistake;
+use crate::config::loader::merge::SAME_KEY;
 use crate::config::loader::names::{Path, is_from_kubernetes, joined, matches, well_known};
 use crate::config::loader::options::Loader;
 use crate::config::loader::report::Report;
 use crate::config::loader::schema::Schema;
-use crate::config::loader::tree::{Kind, Leaf, Leaves, Origin, empty, insert};
-use crate::config::loader::variables::Variables;
+use crate::config::loader::tree::{Kind, Leaf, Leaves, Origin, empty, insert, remove};
+use crate::config::loader::variables::{SetBy, Variables};
 
 /// How strong a name is, weakest first. A new name beats an old one, and within each a
 /// prefixed name beats an unprefixed one.
@@ -29,6 +31,14 @@ const RANKS: usize = Rank::Double as usize + 1;
 
 /// The setting a variable supplies, its rank, and the position of the alias used.
 type Target = (Rank, usize, Path);
+
+/// A variable that supplies a setting.
+struct Found<'a> {
+    name: &'a String,
+    /// Two with the same strength cannot both count.
+    strength: (Rank, Reverse<usize>, SetBy),
+    path: Path,
+}
 
 impl Loader {
     /// Splits off the prefix, and says what separates the keys in the rest: `_` or `__`.
@@ -50,12 +60,17 @@ impl Loader {
         report: &mut Report,
     ) -> [Value; RANKS] {
         let mut found = Vec::new();
-        for name in variables.names() {
+        for (name, by) in variables.names() {
             if self.is_ignored(name) || is_address_of_service(name, variables) {
                 continue;
             }
             match self.target(name, schema, aliases) {
-                Ok(Some((rank, order, path))) => found.push((rank, order, name, path)),
+                Ok(Some((rank, order, path))) => found.push(Found {
+                    name,
+                    // The first alias declared goes in last.
+                    strength: (rank, Reverse(order), by),
+                    path,
+                }),
                 Ok(None) if *name == self.environment_variable() => {}
                 Ok(None) if variables.has(name, |value| is_from_kubernetes(name, value)) => {}
                 Ok(None) => {
@@ -77,11 +92,32 @@ impl Loader {
                 }
             }
         }
-        // The first alias declared goes in last.
-        found.sort_by_key(|(rank, order, ..)| (*rank, Reverse(*order)));
+        found.sort_by_key(|found| found.strength);
 
         let mut trees = std::array::from_fn(|_| empty());
-        for (rank, _, name, path) in found {
+        let mut settings = BTreeMap::new();
+        for found in found {
+            let Found {
+                name,
+                strength,
+                path,
+            } = found;
+            let rank = strength.0;
+            let tree: &mut Value = &mut trees[rank as usize];
+            let setting = (rank, schema.forms(&path));
+            match settings.insert(setting, (name, strength, path.clone())) {
+                Some((other, same, _)) if same == strength => {
+                    let mistake = Mistake::Invalid {
+                        key: path.join("."),
+                        sources: vec![other.clone(), name.clone()],
+                        reason: SAME_KEY.into(),
+                    };
+                    report.add(path, mistake);
+                    continue;
+                }
+                Some((.., weaker)) => remove(tree, &weaker),
+                None => {}
+            }
             let text = match variables.get(name) {
                 Ok(text) => text.unwrap_or_default().to_string(),
                 Err(mistake) => {
@@ -94,7 +130,6 @@ impl Loader {
                 kind: Kind::Variable,
                 origin: Origin::Variable(name.clone()),
             });
-            let tree: &mut Value = &mut trees[rank as usize];
             if insert(tree, &path, leaf).is_err() {
                 let conflict = Mistake::ConflictingVariable {
                     name: name.clone(),

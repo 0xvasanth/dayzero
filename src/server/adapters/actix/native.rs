@@ -27,6 +27,7 @@ pub(super) struct Group {
 /// The groups on one of Actix's threads.
 pub(super) struct Groups {
     list: Arc<[Group]>,
+    app: Service,
     /// The addresses of each group. Actix hands them out only with a request.
     addresses: OnceCell<Vec<HttpRequest>>,
     home: Home,
@@ -35,24 +36,38 @@ pub(super) struct Groups {
 /// The number of the group that answers a request.
 struct Chosen(usize);
 
+/// What the addresses of a group say about a path.
+enum Place {
+    /// It has a route there, registered at this address.
+    Route(String),
+    /// It has a scope there and cannot say more: Actix looks only into the first one that fits. The
+    /// guards can choose another one, which Actix finds out when it answers.
+    Scope,
+    Nowhere,
+}
+
+/// An address behind those of a group. It fits every path that no scope has caught before.
+const BEHIND: &str = "/{behind_the_native_routes:.*}";
+
 impl Groups {
-    pub fn new(list: Arc<[Group]>, home: Home) -> Self {
+    pub fn new(list: Arc<[Group]>, app: Service, home: Home) -> Self {
         Self {
             list,
+            app,
             addresses: OnceCell::new(),
             home,
         }
     }
 
     /// The routes of every group. Each answers only the requests it was chosen for.
-    pub fn scopes(&self, app: &Service) -> Vec<Scope> {
+    pub fn scopes(&self) -> Vec<Scope> {
         let scope = |(at, group): (usize, &Group)| {
             let configure = Arc::clone(&group.configure);
             web::scope("")
                 .guard(is_chosen(at))
                 .configure(move |app| configure(app))
-                // Another method, for example. The request has been through the layers already.
-                .default_service(service(&app.without_layers()))
+                // Another method, for example.
+                .default_service(service(&self.app))
         };
         self.list.iter().enumerate().map(scope).collect()
     }
@@ -71,18 +86,41 @@ impl Groups {
             Ok::<_, actix_web::Error>(all)
         };
         let addresses = self.addresses.get_or_try_init(addresses).await?;
-        let path = request.match_info().as_str();
-        let mut found = addresses.iter().enumerate();
-        let found = found.find_map(|(at, known)| {
-            let pattern = known.resource_map().match_pattern(path)?;
-            Some((at, pattern))
-        });
-        let Some((at, pattern)) = found else {
+        let Some((at, pattern)) = self.choose(addresses, &request) else {
             return next.call(request).await;
         };
         request.extensions_mut().insert(Chosen(at));
         let around = &self.list[at].around;
-        around::run(around, &pattern, &self.home, request, next).await
+        around::run(around, pattern.as_deref(), &self.home, request, next).await
+    }
+
+    /// The group that answers this request, and the address of its route if that is known. A
+    /// scope answers for everything below its prefix, as in Actix, except for what another group
+    /// or the app has there.
+    fn choose(
+        &self,
+        addresses: &[HttpRequest],
+        request: &ServiceRequest,
+    ) -> Option<(usize, Option<String>)> {
+        let mut scope = None;
+        for (at, known) in addresses.iter().enumerate() {
+            match place(known, request.match_info().as_str()) {
+                Place::Route(pattern) => return Some((at, Some(pattern))),
+                Place::Scope => scope = scope.or(Some((at, None))),
+                Place::Nowhere => {}
+            }
+        }
+        scope.filter(|_| !self.app.has(request.path()))
+    }
+}
+
+fn place(known: &HttpRequest, path: &str) -> Place {
+    match known.resource_map().match_pattern(path) {
+        Some(pattern) if pattern == BEHIND => Place::Nowhere,
+        Some(pattern) => Place::Route(pattern),
+        // Such as the `*` of an `OPTIONS`, which is no address.
+        None if !path.starts_with('/') => Place::Nowhere,
+        None => Place::Scope,
     }
 }
 
@@ -98,6 +136,7 @@ async fn addresses(configure: &Configure) -> Result<HttpRequest, actix_web::Erro
     let configure = Arc::clone(configure);
     let app = App::new()
         .configure(move |app| configure(app))
+        .service(web::resource(BEHIND))
         .wrap_fn(|request, _| ready(Ok(request.into_response(HttpResponse::Ok().finish()))));
     let app = test::init_service(app).await;
     let request = test::TestRequest::default().to_request();
@@ -115,9 +154,9 @@ pub(super) async fn check(groups: &Arc<[Group]>, own: &[String]) -> Result<()> {
             for group in &*groups {
                 let known = addresses(&group.configure).await;
                 let known = known.map_err(|error| error.to_string())?;
-                let pattern = |path: &String| known.resource_map().match_pattern(path);
-                let is_same = |path: &&String| {
-                    pattern(path).is_some_and(|native| shape(&native) == shape(path))
+                let is_same = |path: &&String| match place(&known, path) {
+                    Place::Route(native) => shape(&native) == shape(path),
+                    Place::Scope | Place::Nowhere => false,
                 };
                 same.extend(own.iter().filter(is_same).cloned());
             }

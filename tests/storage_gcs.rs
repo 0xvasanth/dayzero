@@ -382,6 +382,33 @@ async fn a_damaged_download_is_an_error() {
     assert!(items.last().unwrap().is_err());
 }
 
+/// `Cargo.toml` turns on the feature `gzip` of `reqwest` for all tests, which any crate in an app
+/// can do. Unpacked, a file has neither the checksum nor the length that Google names.
+#[tokio::test]
+async fn a_compressed_file_arrives_as_it_is_stored() {
+    let packed = "H4sIAAAAAAAC/8tIzcnJBwCGphA2BQAAAA==";
+    let packed = STANDARD.decode(packed).unwrap();
+    let hash = STANDARD.encode(crc32c(&packed).to_be_bytes());
+    let body = packed.clone();
+    let server = Server::start(move |_, _| {
+        Reply::status(200)
+            .header("content-encoding", "gzip")
+            .header("x-goog-hash", format!("crc32c={hash}"))
+            .body(body.clone())
+    })
+    .await;
+    let other = reqwest::get(&server.url).await.unwrap();
+    assert_eq!(other.bytes().await.unwrap(), "hello", "nothing unpacks");
+
+    let storage = storage(&server).await;
+    let contents = storage.get_object("bucket", "k", 100).await;
+    assert_eq!(contents.unwrap(), packed);
+    let files = Storage::new(storage.in_bucket("bucket"));
+    assert_eq!(files.get("k", 100).await.unwrap(), packed);
+    let length = files.read("k").await.unwrap().length();
+    assert_eq!(length, Some(packed.len() as u64));
+}
+
 #[tokio::test]
 async fn a_damaged_upload_is_deleted() {
     let server = Server::start(|request, _| match request.method.as_str() {

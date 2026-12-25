@@ -25,6 +25,8 @@ pub struct Service {
     next: Next,
     /// The routes without the layers of the whole app.
     routes: Next,
+    #[cfg_attr(not(feature = "actix"), allow(dead_code))]
+    table: Arc<matchit::Router<Place>>,
     paths: Arc<[String]>,
     #[cfg_attr(not(any(feature = "actix", feature = "axum")), allow(dead_code))]
     around: Around,
@@ -77,10 +79,12 @@ impl Service {
                 .try_fold(next, |next, l| l.wrap(next, &clients))
         });
         let table = Arc::new(table);
-        let find = Next::new(move |request| find(&table, request));
+        let places = Arc::clone(&table);
+        let find = Next::new(move |request| find(&places, request));
         Ok(Self {
             next: around(Access::Public, find.clone())?,
             routes: find,
+            table,
             paths: paths.into(),
             around,
             home: Handle::try_current().ok(),
@@ -108,6 +112,12 @@ impl Service {
     #[cfg_attr(not(feature = "actix"), allow(dead_code))]
     pub(crate) fn home(&self) -> Option<Handle> {
         self.home.clone()
+    }
+
+    /// Whether a route has this path, with whatever method.
+    #[cfg_attr(not(feature = "actix"), allow(dead_code))]
+    pub(crate) fn has(&self, path: &str) -> bool {
+        self.table.at(path).is_ok()
     }
 
     /// Every address that has a route, for servers that want to know them.

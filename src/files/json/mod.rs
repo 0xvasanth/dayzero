@@ -150,7 +150,8 @@ impl Json {
         JsonArray::new(Box::pin(reader), Some(field.into()), self.max_item_bytes)
     }
 
-    /// Read newline-delimited JSON: one value on each line. Blank lines are skipped.
+    /// Read newline-delimited JSON: one value on each line, which ends with `\n` or `\r\n`.
+    /// Blank lines are skipped.
     ///
     /// A line that is not JSON or does not fit `T` gives an error, and the stream then
     /// goes on with the next line. A failed read or a line that is too long ends it.

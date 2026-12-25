@@ -96,13 +96,22 @@ impl Entries {
         self.redis.ping().await.map_err(connect_error)
     }
 
+    /// The keys of one value, in the order of `redis.lua`.
+    ///
+    /// The braces keep both on one node of a Redis cluster, which goes by what stands between the
+    /// first `{` and the first `}`. If `key` has a `}` itself, that part ends there, in both keys
+    /// at the same place.
+    fn keys(&self, key: &str) -> [String; 2] {
+        ["value", "lock"].map(|part| format!("{{{}:cache:{key}}}:{part}", self.prefix))
+    }
+
     /// Prepare one of the actions in `redis.lua`.
     fn action(&self, key: &str, action: &str) -> ScriptInvocation<'static> {
         let mut script = SCRIPT.prepare_invoke();
-        script
-            .key(format!("{}:cache:{key}", self.prefix))
-            .key(format!("{}:cache-lock:{key}", self.prefix))
-            .arg(action);
+        for key in self.keys(key) {
+            script.key(key);
+        }
+        script.arg(action);
         script
     }
 
@@ -141,4 +150,43 @@ pub(super) fn connect_error(error: RedisError) -> CacheError {
 /// Redis refuses a time to live of zero, so it becomes the shortest one possible.
 fn millis(time: Duration) -> u64 {
     (time.min(LONGEST_TTL).as_millis() as u64).max(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+    use crate::clients::providers::redis::slot::slot;
+
+    /// Or a Redis in cluster mode refuses every script. The keys come from the app, and braces mean
+    /// something there.
+    #[tokio::test]
+    async fn a_cluster_keeps_a_value_and_its_lock_together() {
+        let client = ::redis::Client::open("redis://127.0.0.1:1").unwrap();
+        let redis = Redis::from_client(client);
+        let mut all = HashSet::new();
+        for prefix in ["notes", "", "{shop}", "a{}b"] {
+            let entries = Entries::new(redis.clone(), prefix.into());
+            for key in [
+                "plan:7",
+                "",
+                "{eu}:7",
+                "plan:{eu}:7",
+                "{}",
+                "}",
+                "{",
+                "}{",
+                "a}b{c}",
+                "a}:lock",
+                "a",
+                "a}:value",
+            ] {
+                let keys = entries.keys(key);
+                assert_eq!(slot(&keys[0]), slot(&keys[1]), "{keys:?}");
+                all.extend(keys);
+            }
+        }
+        assert_eq!(all.len(), 4 * 12 * 2, "two values share a key");
+    }
 }

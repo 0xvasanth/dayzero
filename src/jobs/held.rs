@@ -163,7 +163,8 @@ impl Held<'_> {
                 match call().await {
                     Err(QueueError::Unavailable(_)) => {
                         failures += 1;
-                        sleep(RECONNECT.after(failures)).await;
+                        // The usual pause can be longer than what is left of the lease.
+                        sleep(RECONNECT.after(failures).min(self.worker.lease / 10)).await;
                     }
                     // The lease still holds, so nobody else took the job. An earlier call did the
                     // work, and only its answer was lost.

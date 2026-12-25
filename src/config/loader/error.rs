@@ -131,8 +131,8 @@ pub enum Mistake {
         /// The file and line.
         place: String,
         /// The variable that should hold it. Some settings inside lists have none, and neither
-        /// does one below a name that the app chose itself, such as that of a header, with other
-        /// characters than small letters, digits and `_`.
+        /// does one below a name that the app chose itself, with other characters than small
+        /// letters, digits and `_`.
         variable: Option<String>,
     },
     /// A required setting that nothing supplies.

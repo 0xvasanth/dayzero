@@ -87,9 +87,12 @@ impl Commits {
     /// Commit everything, however often it takes within the time for one request.
     pub(super) async fn flush(&mut self) {
         let limit = self.limit;
+        self.not_before = Instant::now();
         let everything = async {
             while self.request.is_some() || !self.unconfirmed.is_empty() {
                 self.step().await;
+                // The usual pause can be longer than all the time there is.
+                self.not_before = self.not_before.min(Instant::now() + limit / 10);
             }
         };
         if timeout(limit, everything).await.is_err() {

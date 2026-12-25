@@ -10,6 +10,7 @@ use super::id_token::{check_age, check_nonce};
 use super::setup::Inner;
 use super::tokens::refused;
 use crate::auth::Claims;
+use crate::auth::jwt::unix_now;
 use crate::auth::oidc::address::secure_url;
 use crate::auth::oidc::random::{random_token, sha256};
 use crate::auth::oidc::{OidcClient, OidcError, Tokens};
@@ -42,6 +43,8 @@ pub struct PendingLogin {
     pkce_verifier: String,
     #[serde(default)]
     max_age: Option<u64>,
+    /// In seconds since 1970.
+    started_at: u64,
 }
 
 impl fmt::Debug for PendingLogin {
@@ -101,7 +104,8 @@ impl OidcClient {
     /// refresh token from Google.
     ///
     /// With `max_age`, a login succeeds only if the provider confirms that the user signed in
-    /// there at most that many seconds ago.
+    /// there at most that many seconds ago, or for this very login. So `max_age=0` always asks for
+    /// a new sign-in.
     pub fn start_login_with(
         &self,
         params: &[(&str, &str)],
@@ -119,6 +123,7 @@ impl OidcClient {
             nonce: random_token().ok_or(OidcError::Random)?,
             pkce_verifier: random_token().ok_or(OidcError::Random)?,
             max_age: max_age(params)?,
+            started_at: unix_now(),
         };
         let mut url = secure_url(&provider.authorization_endpoint)
             .map_err(|message| OidcError::InvalidMetadata(message.into()))?;
@@ -182,7 +187,7 @@ impl OidcClient {
         let claims = self.check_own_id_token(id_token).await?;
         check_nonce(&claims, &pending.nonce)?;
         if let Some(max_age) = pending.max_age {
-            check_age(&claims, max_age)?;
+            check_age(&claims, pending.started_at, max_age)?;
         }
         Ok(Login {
             claims: Claims::from_map(claims.custom)?,

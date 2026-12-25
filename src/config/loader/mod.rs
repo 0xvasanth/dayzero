@@ -7,7 +7,7 @@
 //! - `files`, `yaml`, `shape`, `file_check`: the settings files, and what is refused there
 //! - `variables`, `assign`, `alias`: environment variables, and the settings they mean
 //! - `probe`, `schema`, `names`, `nearest`: which settings a type has, and their names
-//! - `tree`: the values of all sources, merged
+//! - `tree`, `merge`: the values of all sources, put over each other
 //! - `read`, `setting`, `value`, `section`, `fault`: turning them into a type
 //! - `report`, `error`, `hint`: the mistakes, and how to correct them
 
@@ -19,6 +19,7 @@ mod file_check;
 mod files;
 mod hint;
 mod load;
+mod merge;
 mod names;
 mod nearest;
 mod options;

@@ -11,7 +11,7 @@ use futures::{StreamExt, stream, stream::BoxStream};
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncRead, ReadBuf};
 
-use crate::files::csv::{Csv, CsvError};
+use crate::files::csv::{BYTE_ORDER_MARK, Csv, CsvError};
 use crate::files::decode;
 
 /// Records read from CSV. An ordinary stream, so all of [`futures::TryStreamExt`] works.
@@ -189,7 +189,13 @@ impl AsyncRead for Limited<'_> {
         if self.start.is_some() && buffer.remaining() >= 3 {
             let start = ready!(self.poll_start(cx))?;
             self.start = None;
-            if !start.is_empty() && start != b"\xef\xbb\xbf" {
+            if start == BYTE_ORDER_MARK {
+                // An empty line, which the parser skips. If what follows the mark came first, the
+                // parser would drop another one from it.
+                buffer.put_slice(b"\n");
+                return Poll::Ready(Ok(()));
+            }
+            if !start.is_empty() {
                 self.read += start.len();
                 buffer.put_slice(&start);
                 return Poll::Ready(Ok(()));

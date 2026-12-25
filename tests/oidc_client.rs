@@ -349,6 +349,33 @@ async fn a_changed_key_is_found_with_and_without_a_key_id() {
     }
 }
 
+/// With such a key every sign-in would fail as if the provider's signatures were wrong.
+#[tokio::test]
+async fn published_keys_that_no_token_can_match_are_left_out() {
+    use base64::Engine as _;
+    let text = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+    let mut one_bit_short = [0xff; 256];
+    one_bit_short[0] = 0x7f;
+    for key in [
+        json!({ "kty": "EC", "crv": "P-256", "x": text(&[1; 32]), "y": text(&[2; 32]) }),
+        json!({ "kty": "OKP", "crv": "Ed25519", "x": text(&[1; 31]) }),
+        json!({ "kty": "RSA", "n": text(&one_bit_short), "e": "AQAB" }),
+        json!({ "kty": "RSA", "n": text(&[0xff; 1025]), "e": "AQAB" }),
+        // With this exponent, everyone can sign.
+        json!({ "kty": "RSA", "n": text(&[0xff; 256]), "e": "AQ" }),
+    ] {
+        let published = json!({ "keys": [key] });
+        let server = Server::start(move |_, _| Reply::json(published.clone())).await;
+        let client = OidcClient::new(metadata(&server.url), &config()).unwrap();
+        let token = sign_as("JWT", None, &json!({ "sub": "u" }));
+        let result = client.verify_id_token::<Value>(&token, None).await;
+        assert!(
+            matches!(result, Err(OidcError::NoKeys)),
+            "{key}: {result:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn an_id_token_from_a_mobile_app_is_accepted_only_through_verify() {
     let fake = fake().await;
@@ -420,6 +447,39 @@ async fn a_recent_sign_in_is_enforced_when_the_app_asked_for_one() {
     assert!(fake.client.start_login_with(&[("max_age", "5m")]).is_err());
 }
 
+/// With `max_age=0` the provider asks for a new sign-in. Whoever then takes some minutes to agree,
+/// or for a second factor, must not be sent back to sign in once more, again and again.
+#[tokio::test]
+async fn a_sign_in_made_for_this_login_is_recent_enough() {
+    let fake = fake().await;
+    let now = jsonwebtoken::get_current_timestamp();
+    let login = async |max_age: &str, started_ago: u64, signed_in_ago: u64| {
+        let params = [("max_age", max_age)];
+        let (url, pending) = fake.client.start_login_with(&params).unwrap();
+        let mut pending = serde_json::to_value(&pending).unwrap();
+        pending["started_at"] = (now - started_ago).into();
+        let pending: PendingLogin = serde_json::from_value(pending).unwrap();
+        let (callback, nonce) = callback(&url);
+        let mut claims = fake.claims(&nonce);
+        claims["auth_time"] = (now - signed_in_ago).into();
+        *fake.id_token.lock().unwrap() = sign(&claims);
+        let login = fake.client.finish_login::<Value>(pending, &callback).await;
+        login.map(|_| ())
+    };
+    login("0", 300, 240).await.unwrap();
+    for (max_age, started_ago, signed_in_ago) in [
+        // Before this login, by more than clocks may differ.
+        ("0", 300, 400),
+        // For this login, but then the page was left open.
+        ("0", 5000, 4900),
+        ("60", 5000, 4900),
+    ] {
+        let result = login(max_age, started_ago, signed_in_ago).await;
+        assert!(matches!(result, Err(OidcError::LoginTooOld)), "{result:?}");
+    }
+    login("6000", 5000, 4900).await.unwrap();
+}
+
 /// By then the provider has replaced the old refresh token, so whoever loses the new one has to
 /// sign in again.
 #[tokio::test]
@@ -484,6 +544,52 @@ async fn a_refresh_keeps_the_new_tokens_while_the_client_may_not_ask_for_a_new_k
     let tokens = fake.client.refresh("old", "u").await.unwrap();
     assert_eq!(tokens.access_token, "at");
     assert_eq!(tokens.id_token, None);
+}
+
+/// Without a key ID, a changed key looks like a wrong signature. The client may not ask for the new
+/// one while it pauses, so it cannot tell, and must neither accept the ID token nor lose the rest.
+#[tokio::test]
+async fn a_refresh_keeps_the_new_tokens_when_an_id_token_without_a_key_id_fits_no_key() {
+    let fake = fake().await;
+    let claims = fake.claims("");
+    let tampered = |token: String| format!("{}AAAA", &token[..token.len() - 4]);
+    let made_up = tampered(sign_as("JWT", None, &claims));
+    let refused = fake.client.verify_id_token::<Value>(&made_up, None).await;
+    assert_eq!(token_error(refused.map(|_| ())), JwtError::BadSignature);
+
+    let key = EncodingKey::from_ec_pem(P256.as_bytes()).unwrap();
+    let of_another_type = encode(&Header::new(Algorithm::ES256), &claims, &key).unwrap();
+    // One that may ask finds the old key again, for example because the new one takes a while to
+    // reach every copy of the provider.
+    let may_ask = OidcClient::new(metadata(&fake.server.url), &config()).unwrap();
+    for (client, changed) in [
+        (&fake.client, &made_up),
+        (&fake.client, &of_another_type),
+        (&may_ask, &made_up),
+    ] {
+        *fake.id_token.lock().unwrap() = changed.clone();
+        let tokens = client.refresh("old", "u").await.unwrap();
+        assert_eq!(tokens.access_token, "at");
+        assert_eq!(tokens.id_token, None, "nobody could check it");
+        let accepted = client.verify_id_token::<Value>(changed, None).await;
+        assert!(accepted.is_err());
+    }
+    let genuine = sign_as("JWT", None, &claims);
+    *fake.id_token.lock().unwrap() = genuine.clone();
+    let tokens = fake.client.refresh("old", "u").await.unwrap();
+    assert_eq!(tokens.id_token, Some(genuine));
+
+    // Here the key is known, so the token is known to be wrong.
+    let mut expired = claims.clone();
+    expired["exp"] = 1.into();
+    for (wrong, expected) in [
+        (tampered(sign(&claims)), JwtError::BadSignature),
+        (sign_as("JWT", None, &expired), JwtError::Expired),
+    ] {
+        *fake.id_token.lock().unwrap() = wrong;
+        let refused = fake.client.refresh("old", "u").await.map(|_| ());
+        assert_eq!(token_error(refused), expected);
+    }
 }
 
 /// An expected nonce that is empty must not match a token that has none.

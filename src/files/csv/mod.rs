@@ -89,6 +89,7 @@
 
 mod error;
 mod read;
+mod sink;
 mod write;
 
 use std::path::Path;
@@ -98,6 +99,9 @@ pub use read::CsvStream;
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
 pub use write::CsvWriter;
+
+/// U+FEFF at the start of a file, which says that the file is UTF-8 and is no part of the data.
+const BYTE_ORDER_MARK: &[u8] = "\u{feff}".as_bytes();
 
 /// The format of a CSV file, for reading and writing.
 ///
@@ -128,9 +132,9 @@ pub struct Csv {
     /// Off by default. Turn it on for exports of text that users typed and other people
     /// open in Excel or Google Sheets.
     ///
-    /// Affects cells starting with `=`, `+`, `-`, `@`, a tab or a line break, unless the
-    /// cell is a plain number. The `'` stays part of the data, so leave this off for files
-    /// that programs read back.
+    /// Affects cells starting with `=`, `+`, `-`, `@`, a tab or a line break, also behind a
+    /// byte order mark, unless the cell is a plain number. The `'` stays part of the data, so
+    /// leave this off for files that programs read back.
     pub escape_formulas: bool,
     /// Largest record to read, in bytes. 16 MiB by default. Without a limit, one missing
     /// closing quote would load the rest of the input into memory.
@@ -160,7 +164,7 @@ impl Csv {
     /// the stream then goes on with the next one, so a caller can skip bad records. A
     /// failed read ends the stream after its error.
     ///
-    /// The input must be UTF-8 where `T` holds text. A byte order mark is ignored.
+    /// The input must be UTF-8 where `T` holds text. A byte order mark at the start is ignored.
     pub fn read<'a, T>(&self, reader: impl AsyncRead + Send + 'a) -> CsvStream<'a, T>
     where
         T: DeserializeOwned + Send + 'a,
@@ -184,6 +188,9 @@ impl Csv {
     }
 
     /// Write records to `writer`. For bytes in memory, pass `Vec::new()`.
+    ///
+    /// No byte order mark is put in front. For a program that wants one, such as Excel, write
+    /// `"\u{feff}"` to `writer` first.
     pub fn writer<W: AsyncWrite + Unpin>(&self, writer: W) -> Result<CsvWriter<W>, CsvError> {
         CsvWriter::new(self, writer)
     }

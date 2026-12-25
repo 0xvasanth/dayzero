@@ -134,3 +134,32 @@ fn a_named_section_can_have_exactly_the_names_that_variables_reach() {
         assert!(allowed > 100, "only {allowed} names are allowed");
     }
 }
+
+/// A new map has to say in `merge` whether its keys have several forms. Without that, a variable
+/// or the file of an environment would not change the entry of `base.yaml`, but add a second one.
+#[test]
+fn every_map_is_known_with_the_forms_of_its_keys() {
+    fn maps(path: &[String], found: &mut Vec<(String, bool)>) {
+        let schema = Schema::new(dayzero_setting, Vec::new());
+        match schema.at(path) {
+            Node::Struct(keys) => keys.iter().for_each(|key| maps(&child(path, key), found)),
+            Node::Map => {
+                let [one, other] = ["a_b", "A_B"].map(|key| schema.form(path, key));
+                found.push((path.join("."), one == other));
+            }
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    maps(&[], &mut found);
+    found.sort();
+    let expected = [
+        ("clickhouse.settings", false),
+        // These have exactly the names that variables can spell.
+        ("database.named", false),
+        ("kafka.options", true),
+        ("server.headers", true),
+        ("storage.named", false),
+    ];
+    assert_eq!(found, expected.map(|(map, forms)| (map.to_owned(), forms)));
+}

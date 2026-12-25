@@ -133,7 +133,7 @@ aes-gcm = { version = "0.11", default-features = false, features = ["aes", "allo
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "getrandom", "password-hash", "zeroize"], optional = true }
 aws-config = { version = "1", features = ["behavior-version-latest"], optional = true }
 aws-credential-types = { version = "1", optional = true }
-aws-lc-rs = { version = "1.15", optional = true }
+aws-lc-rs = { version = "1.16.2", optional = true }
 aws-sdk-cloudfront = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"], optional = true }
 aws-sdk-kms = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"], optional = true }
 aws-sdk-s3 = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"], optional = true }
@@ -180,6 +180,8 @@ log = "0.4"
 opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic-messages", "trace"] }
 prost = { version = "0.14", default-features = false }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+# As if another crate in the app had turned this on. Files must arrive packed all the same.
+reqwest = { version = "0.13", default-features = false, features = ["gzip"] }
 tempfile = "3"
 tokio = { version = "1", features = ["io-util", "test-util"] }
 tokio-postgres = "0.7"

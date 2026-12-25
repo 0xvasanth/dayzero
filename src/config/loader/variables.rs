@@ -15,10 +15,18 @@ pub(crate) enum Dotenv {
     File(PathBuf),
 }
 
+/// Who set a variable, the weakest first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum SetBy {
+    Dotenv,
+    Process,
+    Test,
+}
+
 /// The variables in effect. Blank ones are kept apart, to explain a missing setting.
 #[derive(Default)]
 pub(crate) struct Variables {
-    set: BTreeMap<String, OsString>,
+    set: BTreeMap<String, (SetBy, OsString)>,
     blank: Vec<String>,
 }
 
@@ -26,29 +34,30 @@ impl Variables {
     /// The given variables, or those of the process.
     pub(crate) fn new(given: Option<&[(OsString, OsString)]>) -> Self {
         let mut variables = Self::default();
+        let mut add = |name, value| variables.add(name, value, SetBy::Process);
         match given {
             Some(given) => given
                 .iter()
-                .for_each(|(name, value)| variables.add(name.clone(), value.clone())),
-            None => std::env::vars_os().for_each(|(name, value)| variables.add(name, value)),
+                .for_each(|(name, value)| add(name.clone(), value.clone())),
+            None => std::env::vars_os().for_each(|(name, value)| add(name, value)),
         }
         variables
     }
 
     /// Adds a variable unless an earlier source set it.
-    fn add(&mut self, name: OsString, value: OsString) {
+    fn add(&mut self, name: OsString, value: OsString, by: SetBy) {
         // A name that is not UTF-8 cannot match a setting.
         let Ok(name) = name.into_string() else { return };
         if value.to_str().is_some_and(|value| value.trim().is_empty()) {
             self.blank.push(name);
         } else {
-            self.set.entry(name).or_insert(value);
+            self.set.entry(name).or_insert((by, value));
         }
     }
 
     /// Sets a variable, whatever an earlier source says. A blank one counts too.
     pub(crate) fn set(&mut self, name: &str, value: &str) {
-        self.set.insert(name.into(), value.into());
+        self.set.insert(name.into(), (SetBy::Test, value.into()));
     }
 
     /// Adds what a `.env` file sets. A missing file is fine.
@@ -80,14 +89,14 @@ impl Variables {
                 })
             })?;
             last = Some(name.clone());
-            self.add(name.into(), value.into());
+            self.add(name.into(), value.into(), SetBy::Dotenv);
         }
         Ok(())
     }
 
-    /// The names of the variables that are set, in alphabetical order.
-    pub(crate) fn names(&self) -> impl Iterator<Item = &String> {
-        self.set.keys()
+    /// The names of the variables that are set, in alphabetical order, and who set them.
+    pub(crate) fn names(&self) -> impl Iterator<Item = (&String, SetBy)> {
+        self.set.iter().map(|(name, (by, _))| (name, *by))
     }
 
     /// The names of the variables that are set but blank.
@@ -97,14 +106,14 @@ impl Variables {
 
     /// Whether the variable is set and its text passes `test`.
     pub(crate) fn has(&self, name: &str, test: impl Fn(&str) -> bool) -> bool {
-        let value = self.set.get(name).and_then(|value| value.to_str());
+        let value = self.set.get(name).and_then(|(_, value)| value.to_str());
         value.is_some_and(test)
     }
 
     pub(crate) fn get(&self, name: &str) -> Result<Option<&str>, Mistake> {
         self.set
             .get(name)
-            .map(|value| {
+            .map(|(_, value)| {
                 value
                     .to_str()
                     .ok_or_else(|| Mistake::NotUnicode { name: name.into() })

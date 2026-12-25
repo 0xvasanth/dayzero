@@ -58,10 +58,10 @@ impl Loader {
 }
 
 /// Moves what a settings file has under old keys to the new ones.
-pub(crate) fn rename_keys(tree: &mut Value, aliases: &[Alias]) {
+pub(crate) fn rename_keys(tree: &mut Value, aliases: &[Alias], schema: &Schema) {
     for alias in aliases {
         if let Old::Key(old) = &alias.old {
-            rename(tree, old, &alias.new);
+            rename(tree, old, &alias.new, schema);
         }
     }
 }

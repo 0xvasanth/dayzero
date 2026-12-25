@@ -7,7 +7,7 @@ mod support;
 use std::collections::HashMap;
 use std::sync::{Arc, atomic::Ordering};
 
-use dayzero::csv::{Csv, CsvError};
+use dayzero::csv::{Csv, CsvError, CsvWriter};
 use futures::{StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
 use support::{Endless, Full, Pieces, names};
@@ -29,7 +29,10 @@ async fn cells(csv: &Csv, input: &str) -> Vec<Vec<String>> {
 }
 
 async fn encode<T: Serialize>(csv: &Csv, records: &[T]) -> String {
-    let mut writer = csv.writer(Vec::new()).unwrap();
+    finish(csv.writer(Vec::new()).unwrap(), records).await
+}
+
+async fn finish<T: Serialize>(mut writer: CsvWriter<Vec<u8>>, records: &[T]) -> String {
     writer.write_all(records).await.unwrap();
     String::from_utf8(writer.finish().await.unwrap()).unwrap()
 }
@@ -111,6 +114,95 @@ async fn every_format_option_reads_and_writes_the_same_data() {
     assert_eq!(cells(&comments, "# one\na\n# two\n1\n").await, [["1"]]);
 }
 
+/// Only at the start of a file it says how the file is encoded. Everywhere else it is data.
+#[tokio::test]
+async fn a_byte_order_mark_in_a_cell_is_part_of_the_data() {
+    let plain = Csv {
+        headers: false,
+        ..Csv::default()
+    };
+    let formats = [
+        plain.clone(),
+        Csv {
+            delimiter: b';',
+            quote: b'\'',
+            comment: Some(b'#'),
+            ..plain.clone()
+        },
+        Csv {
+            escape: Some(b'\\'),
+            ..plain.clone()
+        },
+        Csv {
+            escape_formulas: true,
+            ..plain.clone()
+        },
+    ];
+    let rows = [
+        ["\u{feff}a", "\u{feff}b"],
+        ["\u{feff}", "\u{feff}#;,"],
+        ["\u{feff}#c", "\u{feff}\"'\\\n"],
+    ];
+    for csv in formats {
+        for first in 0..rows.len() {
+            let rows = &rows[first..];
+            let encoded = encode(&csv, rows).await;
+            // It would be taken for the one of the file.
+            assert!(!encoded.starts_with('\u{feff}'), "{csv:?}\n{encoded}");
+            // One that the app puts in front itself, as Excel wants it, changes nothing.
+            let marked = csv.writer("\u{feff}".into()).unwrap();
+            let marked = finish(marked, rows).await;
+            assert_eq!(marked, format!("\u{feff}{encoded}"));
+            for input in [encoded, marked] {
+                for step in [1, 2, 3, 4, 1000] {
+                    let read = csv.read(Pieces::new(&input, step));
+                    let read: Vec<Vec<String>> = read.try_collect().await.unwrap();
+                    assert_eq!(read, rows, "{csv:?}, {step} bytes at a time\n{input}");
+                }
+            }
+        }
+    }
+
+    // The first name of the header row is at the start of the file too.
+    #[derive(Serialize)]
+    struct Marked {
+        #[serde(rename = "\u{feff}id")]
+        id: u32,
+    }
+    for escape in [None, Some(b'\\')] {
+        let csv = Csv {
+            escape,
+            ..Csv::default()
+        };
+        let encoded = encode(&csv, &[Marked { id: 1 }, Marked { id: 2 }]).await;
+        assert_eq!(encoded, "\"\u{feff}id\"\n1\n2\n");
+        let mut rows = csv.read::<HashMap<String, u32>>(encoded.as_bytes());
+        assert_eq!(rows.next().await.unwrap().unwrap()["\u{feff}id"], 1);
+    }
+}
+
+/// A file of another program may hold a second one, in front of its first cell.
+#[tokio::test]
+async fn only_the_first_byte_order_mark_is_dropped() {
+    for (input, expected) in [
+        ("\u{feff}\u{feff}a,b\n", vec![vec!["\u{feff}a", "b"]]),
+        ("\u{feff}\u{feff}", vec![vec!["\u{feff}"]]),
+        ("\u{feff}\n\u{feff}a\n", vec![vec!["\u{feff}a"]]),
+        ("\u{feff}a\n", vec![vec!["a"]]),
+        ("\u{feff}", vec![]),
+    ] {
+        for step in [1, 2, 3, 4, 7, 1000] {
+            let csv = Csv {
+                headers: false,
+                ..Csv::default()
+            };
+            let rows = csv.read(Pieces::new(input, step));
+            let rows: Vec<Vec<String>> = rows.try_collect().await.unwrap();
+            assert_eq!(rows, expected, "{input:?}, {step} bytes at a time");
+        }
+    }
+}
+
 #[tokio::test]
 async fn without_quoting_quotes_are_plain_text() {
     let csv = Csv {
@@ -127,6 +219,19 @@ async fn without_quoting_quotes_are_plain_text() {
     assert_eq!(
         error.to_string(),
         "csv record 1, column `2`: the cell needs quotes, but quoting is off"
+    );
+
+    // A byte order mark needs them only at the start of a file.
+    let marked = "\u{feff}a";
+    assert_eq!(
+        encode(&csv, &["b", marked, marked]).await,
+        format!("b\n{marked}\n{marked}\n")
+    );
+    let mut writer = csv.writer(Vec::new()).unwrap();
+    let error = writer.write(marked).await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "csv record 1, column `1`: the cell needs quotes, but quoting is off"
     );
 }
 
@@ -287,6 +392,7 @@ async fn formulas_are_defused_only_on_request() {
         "-5",
         -5.5,
         "a=b",
+        "\u{feff}=1+1",
     );
     let plain = encode(&Csv::default(), &[row]).await;
     assert!(plain.starts_with("\"=HYPERLINK"), "{plain}");
@@ -307,6 +413,8 @@ async fn formulas_are_defused_only_on_request() {
         "-5",
         "-5.5",
         "a=b",
+        // Programs drop the mark if the cell comes to the start of a file.
+        "'\u{feff}=1+1",
     ];
     assert_eq!(read, expected);
 

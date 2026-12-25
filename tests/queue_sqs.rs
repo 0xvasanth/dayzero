@@ -3,6 +3,10 @@
 
 #[path = "support/clients/mod.rs"]
 mod common;
+#[path = "support/aws/limits.rs"]
+mod limits;
+#[path = "support/http/mod.rs"]
+mod server;
 
 use std::{
     sync::Arc,
@@ -20,7 +24,9 @@ use dayzero::config::{AwsOverride, Config, JobsConfig, QueueConfig, QueueKind};
 use dayzero::jobs::{JobMessage, Worker};
 use dayzero::queue::{JobName, Queue, QueueError, QueueProvider, SqsQueue};
 use dayzero::runtime::{Shutdown, ShutdownTimings};
+use limits::{Limits, of_the_app};
 use serde_json::json;
+use server::{Reply, Server};
 
 const TRIES: u32 = 13;
 /// SQS counts in whole seconds, and two leave room for slow requests.
@@ -362,4 +368,27 @@ async fn long_waits_outlast_the_request_limit() {
     let receive = b.queue.receive(JOB, 1, Duration::from_secs(30), LEASE);
     let (received, ()) = tokio::join!(receive, late);
     assert_eq!(received.unwrap()[0].text, "late");
+}
+
+/// Waiting for a job takes time on top of what the app allows for an attempt.
+#[tokio::test]
+async fn an_sdk_client_that_the_app_built_keeps_its_time_limits() {
+    let server = Server::start(|request, _| {
+        let action = request.header("x-amz-target").unwrap();
+        Reply::json(match action.ends_with("ReceiveMessage") {
+            true => {
+                json!({ "Messages": [{ "Body": "x", "MessageId": "1", "ReceiptHandle": "r" }] })
+            }
+            false => json!({ "QueueUrl": "http://sqs.example/1/x-work" }),
+        })
+    })
+    .await;
+    let limits = Limits::default();
+    let sdk = sdk_client(&server.url).config().to_builder();
+    let sdk = sdk.timeout_config(of_the_app()).interceptor(limits.clone());
+    let queue = SqsQueue::from_client(Client::from_conf(sdk.build()), "x", TRIES);
+    let jobs = queue.receive(JOB, 1, Duration::from_secs(20), LEASE).await;
+    queue.finish(JOB, &jobs.unwrap()[0]).await.unwrap();
+    // To find the queue, to receive and to delete.
+    assert_eq!(limits.attempts(), [120, 120 + 20, 120]);
 }

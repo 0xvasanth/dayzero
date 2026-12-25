@@ -82,8 +82,13 @@ mod tests {
 
     #[tokio::test]
     async fn what_may_work_later_is_temporary() {
-        let refused = "-READONLY You can't write against a read only replica.\r\n";
-        assert!(number_from(refused).await.is_temporary());
+        for refused in [
+            "-READONLY You can't write against a read only replica.\r\n",
+            // While a cluster chooses a new primary.
+            "-CLUSTERDOWN The cluster is down\r\n",
+        ] {
+            assert!(number_from(refused).await.is_temporary(), "{refused}");
+        }
 
         let started = Instant::now();
         let error = number_from("").await;

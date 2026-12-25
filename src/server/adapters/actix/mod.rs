@@ -66,6 +66,14 @@ impl Actix {
     /// into the same function: when two calls of `with` have the same address, only the first
     /// one answers it.
     ///
+    /// Scopes with the same prefix, of which a guard chooses one, belong into the same function
+    /// too. As in Actix, a scope answers for everything below its prefix. The rule `access` then
+    /// also goes for addresses there that nobody has: they are a 401 and not a 404 for a caller who
+    /// is not signed in. The addresses of dayzero's routes and of other calls of `with` are not
+    /// affected. They come first, also before a route that has the same address in a later scope,
+    /// because dayzero sees only the routes of the first one. If a route in a later scope does not
+    /// answer, for example after a panic, the metrics count the request as `unmatched`.
+    ///
     /// The rule `access` goes by the address alone. A route of dayzero with an address that also
     /// fits one of these, such as `POST /old/new` beside a native `GET /old/{id}`, is called only
     /// if both rules allow it.

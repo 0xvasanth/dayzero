@@ -5,6 +5,7 @@ use super::error::OAuthError;
 use super::pkce::is_pkce_text;
 use super::scopes::OPENID;
 use super::types::{AuthorizeParams, AuthorizeRequest};
+use crate::auth::jwt::unix_now;
 
 pub(super) fn check_authorize(
     params: &AuthorizeParams,
@@ -88,5 +89,6 @@ pub(super) fn check_authorize(
         acr_values: params.acr_values.clone(),
         display: params.display.clone(),
         ui_locales: params.ui_locales.clone(),
+        began_at: unix_now(),
     })
 }

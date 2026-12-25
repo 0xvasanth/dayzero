@@ -7,7 +7,8 @@ use std::{env, error::Error, sync::Once, time::Duration};
 use aws_config::{BehaviorVersion, ConfigLoader};
 use aws_credential_types::provider::error::CredentialsError;
 use aws_smithy_runtime_api::client::{orchestrator::HttpResponse, result::SdkError};
-use aws_smithy_types::{error::metadata::ProvideErrorMetadata, timeout::TimeoutConfig};
+use aws_smithy_types::error::metadata::ProvideErrorMetadata;
+use aws_smithy_types::timeout::{TimeoutConfig, TimeoutConfigBuilder};
 
 use crate::error::with_sources;
 
@@ -28,7 +29,7 @@ const ENDPOINT_VARIABLES: [&str; 6] = [
 
 /// Start loading the standard AWS settings and credential chain, with time limits.
 pub(crate) fn loader() -> ConfigLoader {
-    aws_config::defaults(BehaviorVersion::latest()).timeout_config(time_limit(Duration::ZERO))
+    aws_config::defaults(BehaviorVersion::latest()).timeout_config(usual_limits().build())
 }
 
 /// Load everything an SDK client needs from `config`. The error names the setting to fix.
@@ -83,20 +84,32 @@ pub(crate) fn endpoint(config: &crate::config::AwsConfig) -> Option<String> {
     (!endpoint.is_empty()).then(|| endpoint.to_string())
 }
 
-/// Limits for a request that may properly take `extra` time.
-pub(crate) fn time_limit(extra: Duration) -> TimeoutConfig {
+fn usual_limits() -> TimeoutConfigBuilder {
     TimeoutConfig::builder()
         .connect_timeout(CONNECT_TIMEOUT)
-        .operation_attempt_timeout(ATTEMPT_TIMEOUT + extra)
-        .build()
+        .operation_attempt_timeout(ATTEMPT_TIMEOUT)
 }
 
-/// The usual limits, if a client that the app built has none on attempts.
+/// The usual limits beside its own, if a client that the app built has none on attempts.
 pub(crate) fn missing_limits(current: Option<&TimeoutConfig>) -> Option<TimeoutConfig> {
     match current {
         Some(limits) if limits.operation_attempt_timeout().is_some() => None,
-        _ => Some(time_limit(Duration::ZERO)),
+        _ => {
+            let own = current.map(TimeoutConfig::to_builder).unwrap_or_default();
+            let limits = own.take_unset_from(usual_limits());
+            Some(limits.operation_attempt_timeout(ATTEMPT_TIMEOUT).build())
+        }
     }
+}
+
+/// The limits of a client, for a request that may properly take `extra` time. Its own stay, for
+/// the app may have built it for a slow service.
+pub(crate) fn longer_limits(current: Option<&TimeoutConfig>, extra: Duration) -> TimeoutConfig {
+    let limits = current.map_or_else(|| usual_limits().build(), Clone::clone);
+    let attempt = limits.operation_attempt_timeout();
+    let attempt = attempt.unwrap_or(ATTEMPT_TIMEOUT).saturating_add(extra);
+    let limits = limits.into_builder();
+    limits.operation_attempt_timeout(attempt).build()
 }
 
 /// Whether the service could not be reached or is overloaded, so that trying again later
@@ -146,4 +159,46 @@ where
         };
     }
     with_sources(error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SECOND: Duration = Duration::from_secs(1);
+
+    #[test]
+    fn a_client_without_a_limit_on_attempts_gets_one_and_keeps_the_others() {
+        let usual = missing_limits(None).unwrap();
+        assert_eq!(usual.connect_timeout(), Some(CONNECT_TIMEOUT));
+        assert_eq!(usual.operation_attempt_timeout(), Some(ATTEMPT_TIMEOUT));
+
+        let own = TimeoutConfig::builder()
+            .connect_timeout(9 * SECOND)
+            .read_timeout(8 * SECOND)
+            .build();
+        let limits = missing_limits(Some(&own)).unwrap();
+        assert_eq!(limits.connect_timeout(), Some(9 * SECOND));
+        assert_eq!(limits.read_timeout(), Some(8 * SECOND));
+        assert_eq!(limits.operation_attempt_timeout(), Some(ATTEMPT_TIMEOUT));
+
+        // Turned off is no limit either.
+        let limits = missing_limits(Some(&TimeoutConfig::disabled())).unwrap();
+        assert_eq!(limits.operation_attempt_timeout(), Some(ATTEMPT_TIMEOUT));
+        assert!(missing_limits(Some(&limits)).is_none());
+    }
+
+    #[test]
+    fn more_time_for_an_attempt_changes_no_other_limit() {
+        let own = TimeoutConfig::builder()
+            .operation_attempt_timeout(120 * SECOND)
+            .operation_timeout(900 * SECOND);
+        let longer = longer_limits(Some(&own.clone().build()), 50 * SECOND);
+        assert_eq!(longer, own.operation_attempt_timeout(170 * SECOND).build());
+
+        // Some write "no limit" like this.
+        let endless = TimeoutConfig::builder().operation_attempt_timeout(Duration::MAX);
+        let endless = endless.build();
+        assert_eq!(longer_limits(Some(&endless), SECOND), endless);
+    }
 }

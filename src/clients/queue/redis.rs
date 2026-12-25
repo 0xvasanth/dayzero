@@ -46,7 +46,7 @@ impl RedisQueue {
         Ok(Self::new(redis.map_err(connect_error)?, key_prefix))
     }
 
-    /// Use a connection that is already open. Every key starts with `key_prefix`.
+    /// Use a connection that is already open. Every key starts with `{key_prefix:`.
     pub fn new(redis: Redis, key_prefix: impl Into<String>) -> Self {
         Self {
             redis,
@@ -249,6 +249,22 @@ fn connect_error(error: RedisError) -> QueueError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clients::providers::redis::slot::slot;
+
+    #[tokio::test]
+    async fn a_cluster_keeps_the_keys_of_one_job_together() {
+        let client = redis::Client::open("redis://127.0.0.1:1").unwrap();
+        let queue = RedisQueue::new(Redis::from_client(client), "notes");
+        let of = |job, part| slot(&queue.key(job, part));
+        for part in ["tries", "jobs", "failed"] {
+            assert_eq!(
+                of("make-preview", part),
+                of("make-preview", "due"),
+                "{part}"
+            );
+        }
+        assert_ne!(of("send-mail", "due"), of("make-preview", "due"));
+    }
 
     #[test]
     fn only_policies_that_spare_no_key_are_a_danger() {

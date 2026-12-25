@@ -86,12 +86,14 @@ impl Schema {
     /// The variable for the setting at `path`: with single underscores if that is clear. The
     /// item of a list has none of its own, so it gets the one for the list.
     pub(crate) fn variable(&self, prefix: &str, path: &[String]) -> Option<String> {
+        let is_it = |found: &Path| self.forms(found) == self.forms(path);
         let single = joined(path, "_");
-        if self.single(&[], &single) == [path] {
+        if matches!(&*self.single(&[], &single), [found] if is_it(found)) {
             return Some(format!("{prefix}_{single}"));
         }
         let double = joined(path, "__");
-        if self.double(&[], &double).as_deref() == Some(path) {
+        let found = self.double(&[], &double);
+        if found.is_some_and(|found| is_it(&found)) {
             return Some(format!("{prefix}__{double}"));
         }
         let (last, list) = path.split_last()?;
@@ -192,7 +194,7 @@ impl Schema {
     }
 
     /// Like `at`, but fills in what a flattened type hides from dayzero's own sections.
-    fn with_hidden(&self, path: &[String]) -> Node {
+    pub(crate) fn with_hidden(&self, path: &[String]) -> Node {
         let node = self.at(path);
         if node != Node::Any {
             return node;

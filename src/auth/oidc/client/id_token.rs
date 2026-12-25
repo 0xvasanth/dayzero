@@ -6,6 +6,7 @@ use serde_json::Value;
 use super::setup::Inner;
 use crate::auth::jwt::{Rules, key_id, time_claim, unix_now, verify};
 use crate::auth::oidc::jwks::Wanted;
+use crate::auth::oidc::recent::is_recent;
 use crate::auth::oidc::{OidcClient, OidcError};
 use crate::auth::{Claims, JwtError};
 use crate::security::constant_time_eq;
@@ -106,14 +107,14 @@ pub(super) fn check_nonce(claims: &Claims, expected: &str) -> Result<(), OidcErr
     }
 }
 
-/// Whether the user signed in at the provider at most `max_age` seconds ago.
-pub(super) fn check_age(claims: &Claims, max_age: u64) -> Result<(), OidcError> {
-    let now = unix_now();
+/// Whether the user signed in at the provider at most `max_age` seconds ago, or for the login that
+/// `began` then.
+pub(super) fn check_age(claims: &Claims, began: u64, max_age: u64) -> Result<(), OidcError> {
     let signed_in = time_claim(&claims.custom, "auth_time")?
         // A time in the future would satisfy every `max_age`.
-        .filter(|signed_in| *signed_in <= now + LEEWAY_SECS)
+        .filter(|signed_in| *signed_in <= unix_now() + LEEWAY_SECS)
         .ok_or_else(|| JwtError::InvalidClaim("auth_time".into()))?;
-    if now.saturating_sub(signed_in) > max_age.saturating_add(LEEWAY_SECS) {
+    if !is_recent(signed_in + LEEWAY_SECS, began, max_age) {
         return Err(OidcError::LoginTooOld);
     }
     Ok(())

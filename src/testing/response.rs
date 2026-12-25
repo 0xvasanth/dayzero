@@ -40,7 +40,8 @@ impl TestResponse {
         self
     }
 
-    /// The value of a header, if it is there and is text.
+    /// The value of a header, if it is there and is text. The first one if it was sent several
+    /// times.
     pub fn header(&self, name: &str) -> Option<&str> {
         let value = self.head.headers.get(name);
         value.and_then(|value| value.to_str().ok())

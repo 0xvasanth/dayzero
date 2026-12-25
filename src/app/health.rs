@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 use tokio::time::{MissedTickBehavior, interval};
 
-use crate::runtime::{Health, HealthReport, Shutdown};
+use crate::runtime::{CheckResult, Health, HealthReport, Shutdown};
 use crate::server::middleware::{HEALTH, Layer, Next, READY};
 use crate::server::routes::{IntoResponse, Json, MatchedRoute, Needs, Response};
 
@@ -73,12 +73,19 @@ pub(super) fn layer(latest: Latest, shutdown: Shutdown) -> Layer {
     })
 }
 
+/// Whether a check of this name failed. Two services can have one name, such as the pools of both
+/// ORMs, and it stands for both.
+pub(super) fn fails(checks: &[CheckResult], name: &str) -> bool {
+    let mut same = checks.iter().filter(|check| check.name == name);
+    same.any(|check| check.error.is_some())
+}
+
 fn services(Latest(latest): &Latest) -> Response {
     let report = Arc::clone(&latest.borrow());
     let state = |failed| Value::from(if failed { "failing" } else { "ok" });
-    let checks = report.checks.iter();
-    let services: Map<_, _> = checks
-        .map(|check| (check.name.clone(), state(check.error.is_some())))
+    let names = report.checks.iter().map(|check| &check.name);
+    let services: Map<_, _> = names
+        .map(|name| (name.clone(), state(fails(&report.checks, name))))
         .collect();
     reply(
         StatusCode::OK,
@@ -97,8 +104,12 @@ fn ready(Latest(latest): &Latest, shutdown: &Shutdown) -> Response {
     }
     // Not those that the app can do without: they are not the reason.
     let needed = report.checks.iter().filter(|check| check.required);
-    let failed = needed.filter(|check| check.error.is_some());
-    let failed: Vec<_> = failed.map(|check| &check.name).collect();
+    let mut failed = Vec::new();
+    for check in needed.filter(|check| check.error.is_some()) {
+        if !failed.contains(&&check.name) {
+            failed.push(&check.name);
+        }
+    }
     reply(
         unavailable,
         json!({ "status": "unavailable", "failed": failed }),
@@ -113,4 +124,55 @@ fn reply(status: StatusCode, body: Value) -> Response {
         .headers_mut()
         .insert(header::CACHE_CONTROL, no_store);
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use http_body_util::BodyExt;
+
+    use super::*;
+    use crate::runtime::ShutdownTimings;
+
+    /// What both addresses say after these checks: name, whether the app needs it, whether it
+    /// answers.
+    async fn answers(checks: &[(&str, bool, bool)]) -> [Value; 2] {
+        let checks = checks.iter().map(|(name, required, is_there)| CheckResult {
+            name: (*name).to_owned(),
+            required: *required,
+            error: (!is_there).then(|| "refused".to_owned()),
+        });
+        let checks = checks.collect();
+        let latest = Latest(watch::channel(Arc::new(HealthReport { checks })).1);
+        let shutdown = Shutdown::new(ShutdownTimings::default());
+        let read = async |response: Response| {
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            serde_json::from_slice(&body).unwrap()
+        };
+        [
+            read(services(&latest)).await,
+            read(ready(&latest, &shutdown)).await,
+        ]
+    }
+
+    /// For example the pools of both ORMs, which are called `database`.
+    #[tokio::test]
+    async fn one_name_for_two_services_is_fine_only_if_both_answer() {
+        for (one, other) in [(true, false), (false, true), (false, false)] {
+            let checks = [("database", true, one), ("database", true, other)];
+            let [services, ready] = answers(&checks).await;
+            assert_eq!(services["services"], json!({ "database": "failing" }));
+            let once = json!({ "status": "unavailable", "failed": ["database"] });
+            assert_eq!(ready, once);
+        }
+        let both = [("database", true, true), ("database", false, true)];
+        let [services, ready] = answers(&both).await;
+        assert_eq!(services["services"], json!({ "database": "ok" }));
+        assert_eq!(ready["status"], "ready");
+
+        // The app needs only the one that answers.
+        let checks = [("database", true, true), ("database", false, false)];
+        let [services, ready] = answers(&checks).await;
+        assert_eq!(services["services"], json!({ "database": "failing" }));
+        assert_eq!(ready["status"], "ready");
+    }
 }

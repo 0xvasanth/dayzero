@@ -4,6 +4,10 @@
 #[path = "support/auth/node_tokens.rs"]
 mod node_tokens;
 
+use aws_lc_rs::encoding::AsDer as _;
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{self, EcdsaKeyPair, KeyPair as _, RsaPublicKeyComponents};
+use base64::Engine as _;
 use dayzero::Error;
 use dayzero::auth::{Claims, Jwt, JwtConfig, JwtError, JwtKey, JwtKeys};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
@@ -171,7 +175,6 @@ fn a_ring_with_a_secret_and_a_public_key_keeps_their_algorithms_apart() {
 
 #[test]
 fn unsigned_tampered_and_malformed_tokens_are_refused() {
-    use base64::Engine as _;
     let b64 =
         |value: &Value| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string());
     let jwt = jwt(SECRET);
@@ -361,12 +364,87 @@ fn weak_and_unsupported_keys_are_refused_by_name() {
     }
 }
 
+fn pem(kind: &str, der: &[u8]) -> String {
+    let text = base64::engine::general_purpose::STANDARD.encode(der);
+    format!("-----BEGIN {kind}-----\n{text}\n-----END {kind}-----\n")
+}
+
+/// The public key with this modulus. Nobody can sign for it, which does not matter here.
+fn rsa_public(modulus: &[u8]) -> String {
+    let key = RsaPublicKeyComponents {
+        n: modulus,
+        e: [1, 0, 1].as_slice(),
+    };
+    pem("PUBLIC KEY", key.as_der().unwrap().as_ref())
+}
+
+/// Such a key would start the app and then refuse every token, as if their signatures were wrong.
+#[test]
+fn a_key_that_no_token_can_match_stops_the_start() {
+    let mut unusable = Vec::new();
+    // secp256k1 has keys of the same length as P-256.
+    for curve in [
+        &signature::ECDSA_P256K1_SHA256_FIXED_SIGNING,
+        &signature::ECDSA_P384_SHA384_FIXED_SIGNING,
+        &signature::ECDSA_P521_SHA512_FIXED_SIGNING,
+    ] {
+        let private = EcdsaKeyPair::generate_pkcs8(curve, &SystemRandom::new()).unwrap();
+        let pair = EcdsaKeyPair::from_pkcs8(curve, private.as_ref()).unwrap();
+        unusable.push(pem("PRIVATE KEY", private.as_ref()));
+        let public = pair.public_key().as_der().unwrap();
+        unusable.push(pem("PUBLIC KEY", public.as_ref()));
+    }
+    // X25519, which agrees on secrets and signs nothing.
+    let x25519 = [
+        b"\x30\x2a\x30\x05\x06\x03\x2b\x65\x6e\x03\x21\0",
+        [9; 32].as_slice(),
+    ];
+    unusable.push(pem("PUBLIC KEY", &x25519.concat()));
+    // RSA of 2047 and of 8200 bits: one too few, and more than signatures are checked with.
+    let mut one_bit_short = [0xff; 256];
+    one_bit_short[0] = 0x7f;
+    unusable.push(rsa_public(&one_bit_short));
+    unusable.push(rsa_public(&[0xff; 1025]));
+
+    for key in unusable {
+        for (setting, settings) in [
+            ("key", config(&key)),
+            (
+                "previous_keys",
+                JwtConfig {
+                    previous_keys: vec![format!("old:{key}")],
+                    ..config(SECRET)
+                },
+            ),
+        ] {
+            let error = match Jwt::new(&settings) {
+                Err(error) => error.to_string(),
+                Ok(_) => panic!("{setting} takes {key}"),
+            };
+            assert!(error.starts_with(&format!("{setting}: ")), "{error}");
+            assert!(error.contains("P-256"), "says what is supported: {error}");
+        }
+    }
+    // The limits themselves are fine.
+    for bytes in [256, 1024] {
+        JwtKey::from_public_pem("k", &rsa_public(&vec![0xff; bytes])).unwrap();
+    }
+}
+
 /// As a shared secret, a public key would let everyone who knows it sign tokens.
 #[test]
 fn a_pem_is_never_taken_for_a_shared_secret() {
     for pem in [RSA, RSA_PUBLIC, P256_PUBLIC, ED25519_PUBLIC] {
         let result = JwtKey::from_secret("k", pem.as_bytes());
         assert!(matches!(result, Err(JwtError::InvalidKey { .. })));
+    }
+    // The same key in JSON, as a provider publishes it.
+    let jwks = JwtKeys::new(JwtKey::from_public_pem("k", P256_PUBLIC).unwrap()).jwks();
+    let jwk = jwks["keys"][0].to_string();
+    let escaped = jwk.replace('"', "\\\"");
+    for json in [jwk, escaped, format!("{jwks:#}")] {
+        let error = Jwt::new(&config(&json)).unwrap_err().to_string();
+        assert!(error.starts_with("key: "), "{error}");
     }
     // Quoted, as some tools pass on the values of an environment file.
     let quoted = format!("\"{}\"", P256_PUBLIC.replace('\n', "\\n"));

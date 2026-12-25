@@ -7,6 +7,7 @@ use url::form_urlencoded::byte_serialize;
 
 use super::setup::Inner;
 use crate::auth::JwtError;
+use crate::auth::jwt::key_id;
 use crate::auth::oidc::{OidcClient, OidcError};
 
 /// Tokens from the provider. `Debug` hides them.
@@ -41,8 +42,8 @@ impl OidcClient {
     /// If the result has a refresh token, it replaces the old one.
     ///
     /// The result has no ID token if the provider sent none, or if there was no key to check it
-    /// with, for example because the provider's keys could not be fetched. Keep the other tokens
-    /// all the same: the old refresh token may no longer work.
+    /// with: the provider's keys could not be fetched, or it changed them and the new one is not
+    /// known yet. Keep the other tokens all the same: the old refresh token may no longer work.
     pub async fn refresh(&self, refresh_token: &str, subject: &str) -> Result<Tokens, OidcError> {
         let mut tokens = self
             .request_tokens(&[
@@ -56,13 +57,8 @@ impl OidcClient {
         match self.check_own_id_token(id_token).await {
             Ok(claims) if claims.sub == subject => {}
             Ok(_) => return Err(OidcError::WrongSubject),
-            // Failing here would lose the new refresh token, and with it the user's sign-in. A key
-            // can also be unknown because the client may not ask for it yet.
-            Err(
-                error @ (OidcError::Http(_)
-                | OidcError::NoKeys
-                | OidcError::InvalidIdToken(JwtError::UnknownKey)),
-            ) => {
+            // Failing here would lose the new refresh token, and with it the user's sign-in.
+            Err(error) if had_no_key(&error, id_token) => {
                 tracing::warn!(%error, "a refreshed ID token could not be checked, leaving it out");
                 tokens.id_token = None;
             }
@@ -108,6 +104,22 @@ impl OidcClient {
             ));
         }
         Ok(response.error_for_status()?.json().await?)
+    }
+}
+
+/// Whether an ID token was refused only because there was no key to check it with. A key can also be
+/// unknown because the client may not ask for it yet.
+fn had_no_key(error: &OidcError, id_token: &str) -> bool {
+    match error {
+        OidcError::Http(_)
+        | OidcError::NoKeys
+        | OidcError::InvalidIdToken(JwtError::UnknownKey) => true,
+        // A token without a key ID was tried with every known key. That none of them fits is all
+        // that tells a changed key, so it cannot be told from a wrong signature.
+        OidcError::InvalidIdToken(JwtError::BadSignature | JwtError::WrongAlgorithm) => {
+            matches!(key_id(id_token), Ok(None))
+        }
+        _ => false,
     }
 }
 

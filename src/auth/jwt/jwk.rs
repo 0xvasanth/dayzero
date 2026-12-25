@@ -1,16 +1,17 @@
 //! Public keys as JSON (JWK), the form in which services publish them to each other.
 
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use aws_lc_rs::rsa::PublicEncryptingKey;
+use aws_lc_rs::signature::{
+    ECDSA_P256_SHA256_FIXED, ED25519, ParsedPublicKey, RsaPublicKeyComponents,
+};
 use jsonwebtoken::jwk::{Jwk, PublicKeyUse};
-use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey};
+use jsonwebtoken::{Algorithm, DecodingKey, DecodingKeyKind, EncodingKey};
 use serde_json::{Value, json};
 
+use crate::auth::jwt::key::UNUSABLE_KEY;
 #[cfg(feature = "oidc")]
 use crate::auth::jwt::key::use_aws_lc;
 use crate::auth::{JwtError, JwtKey};
-
-const MIN_RSA_BYTES: usize = 2048 / 8;
 
 /// The JWKS document with the public half of each key. Shared secrets are left out.
 pub(in crate::auth) fn jwks(keys: &[JwtKey]) -> Value {
@@ -57,16 +58,15 @@ impl JwtKey {
         mut jwk: Jwk,
         private: Option<EncodingKey>,
     ) -> Result<Self, JwtError> {
-        let damaged = || JwtError::invalid_key(&id, "the public key is damaged");
-        let public = DecodingKey::from_jwk(&jwk).map_err(|_| damaged())?;
+        let unusable = || JwtError::invalid_key(&id, UNUSABLE_KEY);
+        let public = DecodingKey::from_jwk(&jwk).map_err(|_| unusable())?;
+        if !can_verify(algorithm, &public) {
+            return Err(unusable());
+        }
         jwk.common.key_id = Some(id.clone());
         jwk.common.public_key_use = Some(PublicKeyUse::Signature);
         jwk.common.key_algorithm = Some(algorithm.into());
-        let jwk = serde_json::to_value(jwk).map_err(|_| damaged())?;
-        if algorithm == Algorithm::RS256 && rsa_bytes(&jwk).ok_or_else(damaged)? < MIN_RSA_BYTES {
-            let message = "an RSA key must have at least 2048 bits";
-            return Err(JwtError::invalid_key(&id, message));
-        }
+        let jwk = serde_json::to_value(jwk).map_err(|_| unusable())?;
         Ok(Self {
             id,
             algorithm,
@@ -77,8 +77,20 @@ impl JwtKey {
     }
 }
 
-/// The length of an RSA key, without leading zeros.
-fn rsa_bytes(jwk: &Value) -> Option<usize> {
-    let modulus = URL_SAFE_NO_PAD.decode(jwk["n"].as_str()?).ok()?;
-    Some(modulus.iter().skip_while(|byte| **byte == 0).count())
+/// Whether signatures can be checked with a key. jsonwebtoken finds out with the first token only,
+/// and then calls the signature wrong. It also tells curves apart by nothing but their length.
+fn can_verify(algorithm: Algorithm, key: &DecodingKey) -> bool {
+    match (key.kind(), algorithm) {
+        (DecodingKeyKind::RsaModulusExponent { n, e }, _) => {
+            // The limits for encrypting are those for signatures: 2048 to 8192 bits.
+            let key: Result<PublicEncryptingKey, _> = RsaPublicKeyComponents { n, e }.try_into();
+            key.is_ok()
+        }
+        (DecodingKeyKind::SecretOrDer(key), Algorithm::EdDSA) => {
+            ParsedPublicKey::new(&ED25519, key).is_ok()
+        }
+        (DecodingKeyKind::SecretOrDer(key), _) => {
+            ParsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, key).is_ok()
+        }
+    }
 }

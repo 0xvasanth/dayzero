@@ -8,10 +8,11 @@ use std::panic::{AssertUnwindSafe, resume_unwind};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
 
-use actix_web::body::{BoxBody, MessageBody};
+use actix_web::body::{BodySize, BoxBody, MessageBody};
 use actix_web::dev::{Payload, ServiceRequest, ServiceResponse};
 use actix_web::error::{InternalError, PayloadError};
-use actix_web::http::StatusCode;
+use actix_web::http::header::CONTENT_LENGTH;
+use actix_web::http::{Method, StatusCode};
 use actix_web::middleware::Next as ActixNext;
 use actix_web::{Error, HttpMessage, HttpRequest, HttpResponse, rt};
 use futures::{FutureExt, StreamExt};
@@ -21,12 +22,10 @@ use tracing::{Instrument, Span};
 use crate::context::{Caller, RequestId};
 use crate::server::adapters::actix::answer::{Asked, Begun, answer, append};
 use crate::server::adapters::actix::home::{Home, Inside};
-use crate::server::adapters::actix::request::{
-    AfterLayers, body, from_channel, head, headers, length,
-};
+use crate::server::adapters::actix::request::{AfterLayers, Channel, body, head, headers, length};
 use crate::server::adapters::native;
 use crate::server::middleware::Next;
-use crate::server::routes::{Body, BoxError, IntoResponse, Request, Response};
+use crate::server::routes::{Body, BoxError, IntoResponse, MatchedRoute, Request, Response};
 
 /// A request that came through the layers, the span of its log lines, and where its answer goes,
 /// or the panic of its handler.
@@ -36,10 +35,10 @@ type Call = (Request, Span, oneshot::Sender<thread::Result<Response>>);
 /// body is the connection.
 type Kept = (HttpRequest, Option<HttpResponse<BoxBody>>);
 
-/// Answer with the native route behind `next`, which is registered at `path`.
+/// Answer with the native route behind `next`, which is registered at `path` if that is known.
 pub(super) async fn run(
     around: &Next,
-    path: &str,
+    path: Option<&str>,
     home: &Home,
     request: ServiceRequest,
     next: ActixNext<BoxBody>,
@@ -122,6 +121,7 @@ async fn handle(
     next: ActixNext<BoxBody>,
     keep: oneshot::Sender<Kept>,
 ) {
+    let is_head = original.method() == Method::HEAD;
     let native = call(request, payload, original, next).instrument(span);
     let answered = tokio::select! {
         biased;
@@ -131,12 +131,12 @@ async fn handle(
     let response = answered.map(|answered| match answered {
         Ok(answered) => {
             let (request, response) = answered.into_parts();
-            let (response, socket) = movable(response);
+            let (response, socket) = movable(response, is_head);
             let _ = keep.send((request, socket));
             response
         }
         // From a middleware of Actix. The layers see its answer like any other.
-        Err(error) => movable(error.error_response()).0,
+        Err(error) => movable(error.error_response(), is_head).0,
     });
     let _ = back.send(response);
 }
@@ -163,19 +163,34 @@ async fn call(
         request.extensions_mut().insert(caller.clone());
     }
     let id = parts.extensions.get::<RequestId>().cloned();
+    let matched = parts.extensions.get::<MatchedRoute>().cloned();
     request
         .extensions_mut()
         .insert(AfterLayers(parts.extensions));
-    let Some(id) = id else {
-        return next.call(request).await;
-    };
-    request.extensions_mut().insert(id.clone());
-    id.scope(async move { next.call(request).await }).await
+    let answered = match id {
+        Some(id) => {
+            request.extensions_mut().insert(id.clone());
+            id.scope(async move { next.call(request).await }).await
+        }
+        None => next.call(request).await,
+    }?;
+    // Behind a guard, only Actix has found the address. One that was known before stays.
+    if let (Some(matched), Some(path)) = (matched, answered.request().match_pattern()) {
+        matched.set(&path);
+    }
+    Ok(answered)
 }
 
 /// The answer as the layers can have it. That of a WebSocket also stays here as it is, and the
 /// layers only see its head.
-fn movable(response: HttpResponse<BoxBody>) -> (Response, Option<HttpResponse<BoxBody>>) {
+fn movable(
+    mut response: HttpResponse<BoxBody>,
+    is_head: bool,
+) -> (Response, Option<HttpResponse<BoxBody>>) {
+    // A route may have copied it from elsewhere. It would cut the answer off here.
+    if !sends_own_length(&response, is_head) {
+        response.headers_mut().remove(CONTENT_LENGTH);
+    }
     let mut head = http::Response::new(());
     *head.status_mut() = http::StatusCode::from_u16(response.status().as_u16())
         .unwrap_or(http::StatusCode::INTERNAL_SERVER_ERROR);
@@ -187,11 +202,28 @@ fn movable(response: HttpResponse<BoxBody>) -> (Response, Option<HttpResponse<Bo
     (head.map(|()| outgoing(body)), None)
 }
 
+/// Whether to keep the length that the route has written into the headers. Actix mostly goes by the
+/// body and leaves it out.
+fn sends_own_length(response: &HttpResponse<BoxBody>, is_head: bool) -> bool {
+    match response.body().size() {
+        _ if response.status() == StatusCode::NOT_MODIFIED => true,
+        // The answer to a HEAD has no body, and can still say how long the one to a GET is.
+        BodySize::None | BodySize::Sized(0) => is_head,
+        BodySize::Sized(_) => false,
+        BodySize::Stream => !response.head().chunked(),
+    }
+}
+
 /// The body of a native route, which stays on this thread, as one that can move.
 fn outgoing(body: BoxBody) -> Body {
     let mut body = match body.try_into_bytes() {
         Ok(bytes) => return bytes.into(),
         Err(body) => body,
+    };
+    let left = match body.size() {
+        // Of a file, for example. A layer that changes the body loses it, as it should.
+        BodySize::Sized(length) => Some(length),
+        _ => None,
     };
     let (sender, receiver) = mpsc::channel(1);
     rt::spawn(async move {
@@ -214,5 +246,5 @@ fn outgoing(body: BoxBody) -> Body {
             }
         }
     });
-    from_channel(receiver)
+    Body::new(Channel { receiver, left })
 }

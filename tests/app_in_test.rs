@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use common::{Proxy, available, black_hole, breaking_at, host_port, postgres_url, unique};
 use database::{Login, TestDb};
-use dayzero::config::Config;
+use dayzero::config::{Config, DatabaseConfig};
 use dayzero::database::seaorm::connect;
 use dayzero::jobs::{Job, Jobs};
 use dayzero::queue::{JobName, Queue};
@@ -395,6 +395,38 @@ async fn every_database_in_the_settings_is_replaced_by_a_new_one() {
     for name in names {
         assert!(!is_there(&name).await, "{name}");
     }
+}
+
+/// Both are called `database`, and that does not make them the same.
+#[tokio::test]
+async fn a_database_of_the_app_is_asked_also_next_to_the_other_orm_of_the_settings() {
+    use dayzero::toasty::{Db, schema::ModelSet};
+
+    async fn ping(db: DbConn) -> Result<()> {
+        Ok(db.ping().await?)
+    }
+    if !available("Postgres", &postgres_url()).await {
+        return;
+    }
+    let app = |required: bool| {
+        let own = async || -> Result<Db> {
+            let mut away = DatabaseConfig::new("postgres://ann@127.0.0.1:1/notes");
+            (away.required, away.connect_timeout_secs) = (false, 1);
+            Ok(dayzero::database::toasty::connect(&away, ModelSet::new()).await?)
+        };
+        let routes = Routes::new("/ping").get("/", ping, Access::Public);
+        let app = App::new("notes").server(Plain).routes(routes).provide(own);
+        let app = TestApp::new(app).set("database.url", postgres_url());
+        app.set("database.required", required)
+    };
+    let started = app(false).start().await.unwrap();
+    started.get("/ping").await.expect_status(200);
+    let health: Value = started.get("/health").await.json();
+    assert_eq!(health["services"], json!({ "database": "failing" }));
+
+    // The section says that the app needs its database, and this is one.
+    let error = app(true).start().await.err().unwrap().to_string();
+    assert!(error.contains("\ndatabase: "), "{error}");
 }
 
 /// It may be on a server that no test can reach.

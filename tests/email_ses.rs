@@ -5,6 +5,8 @@
 mod aws;
 #[path = "support/clients/mod.rs"]
 mod common;
+#[path = "support/aws/limits.rs"]
+mod limits;
 
 use std::time::Duration;
 
@@ -12,6 +14,7 @@ use aws::{Mock, Reply, SECRET, settings};
 use dayzero::Error;
 use dayzero::config::{EmailConfig, EmailKind};
 use dayzero::email::{Attachment, Email, EmailError, EmailMessage, Ses, SesOptions};
+use limits::{Limits, of_the_app};
 use serde_json::json;
 
 const SENT: &str = r#"{"MessageId":"m-1"}"#;
@@ -299,6 +302,26 @@ async fn a_silent_server_is_given_up_on_after_one_attempt() {
     let (error, ()) = tokio::join!(send, mock.skip_time_after_the_first_request());
     assert!(matches!(error, EmailError::Unknown { .. }), "{error:?}");
     assert_eq!(mock.requests().len(), 1);
+}
+
+/// A large email gets the time that its upload takes on top of what the app allows.
+#[tokio::test]
+async fn an_sdk_client_that_the_app_built_keeps_its_time_limits() {
+    let (_mock, ses) = accepting().await;
+    let limits = Limits::default();
+    let sdk = ses.client().config().to_builder();
+    let sdk = sdk.timeout_config(of_the_app()).interceptor(limits.clone());
+    let ses = Ses::from_client(aws_sdk_sesv2::Client::from_conf(sdk.build()));
+    let email = Email::new(ses);
+    email.send(message()).await.unwrap();
+    let file = Attachment::new(
+        "a.bin",
+        "application/octet-stream",
+        vec![0; 3 * 1024 * 1024],
+    );
+    email.send(message().attach(file)).await.unwrap();
+    // Base64 makes 4 MiB of it, at 64 KiB in a second.
+    assert_eq!(limits.attempts(), [120, 120 + 64]);
 }
 
 #[tokio::test]

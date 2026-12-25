@@ -150,7 +150,7 @@ fn layered(routes: Router, service: &Service, access: Access) -> Result<Router> 
                 .insert(ConnectInfo::<SocketAddr>(peer));
         }
         let path = request.extensions().get::<MatchedPath>().cloned();
-        let path = path.as_ref().map_or("", MatchedPath::as_str);
+        let path = path.as_ref().map(MatchedPath::as_str);
         let route = Next::new(move |request: Request| {
             let next = next.clone();
             async move {

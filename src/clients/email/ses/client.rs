@@ -3,10 +3,7 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use aws_sdk_sesv2::{
-    Client,
-    config::{retry::RetryConfig, timeout::TimeoutConfig},
-};
+use aws_sdk_sesv2::{Client, config::retry::RetryConfig};
 
 use crate::clients::email::check::invalid;
 use crate::clients::email::client::sender;
@@ -14,7 +11,7 @@ use crate::clients::email::ses::failure::{OnlyIfNotSent, is_throttled, send_erro
 use crate::clients::email::ses::{SesOptions, request};
 use crate::clients::email::{EmailAddress, EmailError, EmailMessage, EmailProvider, OutgoingEmail};
 use crate::clients::providers::aws::{
-    describe, endpoint, is_unavailable, load, missing_limits, time_limit,
+    describe, endpoint, is_unavailable, load, longer_limits, missing_limits,
 };
 use crate::config::{Config, EmailConfig};
 
@@ -115,7 +112,9 @@ impl Ses {
                 "it has {recipients} recipients and SES allows {MAX_RECIPIENTS}"
             )));
         }
-        let overrides = aws_sdk_sesv2::Config::builder().timeout_config(self.limits(&email));
+        let upload_time = Duration::from_secs(size(&email) / MIN_UPLOAD_RATE);
+        let limits = longer_limits(self.client.config().timeout_config(), upload_time);
+        let overrides = aws_sdk_sesv2::Config::builder().timeout_config(limits);
         let tags = request::tags(options.tags)?;
         let reply = self
             .client
@@ -137,21 +136,6 @@ impl Ses {
         reply.message_id.ok_or_else(|| EmailError::Unknown {
             message: "the reply had no message ID".into(),
         })
-    }
-
-    /// The client's own limits, with more time for an attempt that uploads a large email.
-    fn limits(&self, email: &OutgoingEmail) -> TimeoutConfig {
-        let upload_time = Duration::from_secs(size(email) / MIN_UPLOAD_RATE);
-        let Some(limits) = self.client.config().timeout_config() else {
-            return time_limit(upload_time);
-        };
-        match limits.operation_attempt_timeout() {
-            Some(attempt) => limits
-                .to_builder()
-                .operation_attempt_timeout(attempt + upload_time)
-                .build(),
-            None => limits.clone(),
-        }
     }
 }
 

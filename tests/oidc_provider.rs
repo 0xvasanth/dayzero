@@ -14,9 +14,9 @@ use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use dayzero::auth::oidc::{
-    AuthorizeError, AuthorizeParams, BoxError, ClientStore, Denial, Grant, GrantStore,
-    InMemoryGrants, OAuthError, Provider, ProviderConfig, ProviderError, RegisteredClient,
-    SignedInUser, TokenRequest, TokenResponse, TokenSigner,
+    AuthorizeError, AuthorizeParams, AuthorizeRequest, BoxError, ClientStore, Denial, Grant,
+    GrantStore, InMemoryGrants, OAuthError, Provider, ProviderConfig, ProviderError,
+    RegisteredClient, SignedInUser, TokenRequest, TokenResponse, TokenSigner,
 };
 use dayzero::auth::{JwtKey, JwtKeys};
 use idp::{CALLBACK, SECRET, claims_of, clients, key, query, user};
@@ -291,6 +291,74 @@ async fn max_age_is_enforced_and_auth_time_reaches_the_id_token() {
     let claims = claims_of(&tokens.id_token.unwrap());
     assert_eq!(claims["auth_time"], now - 30);
     assert_eq!(claims["nonce"], "n");
+}
+
+/// `max_age=0` asks for a new sign-in (OpenID Connect Core, 3.1.2.1), not for one in the same second.
+/// Otherwise whoever reads the consent page has to sign in again, without end.
+#[tokio::test]
+async fn a_sign_in_made_for_the_request_is_recent_enough() {
+    let provider = provider();
+    let mut params = params();
+    params.max_age = Some("0".into());
+    let now = jsonwebtoken::get_current_timestamp;
+    let too_old = |result: Result<String, ProviderError>| {
+        assert!(
+            matches!(result, Err(ProviderError::LoginTooOld)),
+            "{result:?}"
+        );
+    };
+
+    let request = provider.authorize(&params).await.unwrap();
+    // A session from before.
+    let session = user().signed_in_at(now() - 5);
+    too_old(provider.approve(&request, session).await);
+    let new_sign_in = user().signed_in_at(now());
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    provider.approve(&request, new_sign_in).await.unwrap();
+
+    // The page was left open, and somebody else may sit there now.
+    let began = |max_age: u64, ago: u64| {
+        let mut stored = serde_json::to_value(&request).unwrap();
+        stored["max_age"] = max_age.into();
+        stored["began_at"] = (now() - ago).into();
+        serde_json::from_value::<AuthorizeRequest>(stored).unwrap()
+    };
+    let long_ago = began(0, 5000);
+    let forgotten = user().signed_in_at(now() - 4900);
+    too_old(provider.approve(&long_ago, forgotten.clone()).await);
+    // One more sign-in is enough, even for this request.
+    let again = user().signed_in_at(now() - 30);
+    provider.approve(&long_ago, again).await.unwrap();
+    // The ten minutes are no limit for a client that asks for less.
+    let lenient = began(6000, 5000);
+    provider.approve(&lenient, forgotten).await.unwrap();
+}
+
+/// The time is taken by the provider, so nothing that comes through the browser can move it.
+#[tokio::test]
+async fn the_client_cannot_say_when_its_request_began() {
+    let provider = provider();
+    let mut fields = json!({});
+    for (name, value) in [
+        ("response_type", "code"),
+        ("client_id", "shop"),
+        ("redirect_uri", CALLBACK),
+        ("scope", "openid"),
+        ("code_challenge_method", "S256"),
+        ("max_age", "0"),
+        ("began_at", "0"),
+    ] {
+        fields[name] = value.into();
+    }
+    fields["code_challenge"] = params().code_challenge.into();
+    let sent: AuthorizeParams = serde_json::from_value(fields).unwrap();
+    let request = provider.authorize(&sent).await.unwrap();
+    let session = user().signed_in_at(jsonwebtoken::get_current_timestamp() - 5);
+    let result = provider.approve(&request, session).await;
+    assert!(
+        matches!(result, Err(ProviderError::LoginTooOld)),
+        "{result:?}"
+    );
 }
 
 #[tokio::test]

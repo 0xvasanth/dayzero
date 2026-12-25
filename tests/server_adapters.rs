@@ -483,6 +483,77 @@ async fn a_client_notices_an_answer_that_breaks_off() {
     }
 }
 
+/// What a filter leaves of a line that it drops. Written as a chunk, it is the end of the answer.
+#[tokio::test]
+async fn a_chunk_without_bytes_does_not_end_an_answer() {
+    async fn parts(Path((order, wait)): Path<(String, u64)>) -> Response {
+        // `-` stands for a chunk without bytes.
+        let parts: Vec<_> = order
+            .chars()
+            .map(|c| c.to_string().replace('-', ""))
+            .collect();
+        let parts = stream::iter(parts).then(move |part| async move {
+            if wait > 0 {
+                sleep(Duration::from_millis(wait)).await;
+            }
+            Ok::<_, Infallible>(Bytes::from(part))
+        });
+        Response::new(Body::from_stream(parts))
+    }
+    let routes = Routes::new("/").get("/{order}/{wait}", parts, Access::Public);
+    let service = routes.connect(&Clients::default()).unwrap();
+    for framework in Framework::ALL {
+        let server = framework.serve(service.clone()).await;
+        for order in ["a-b", "-ab", "ab-", "a--b-c", "--"] {
+            for wait in [0, 5] {
+                let shown = format!("{framework:?}, {order} every {wait} ms");
+                let whole = order.replace('-', "");
+                let path = format!("/{order}/{wait}");
+                let mut client = Client::connect(server.addr).await;
+                // Twice, because what is left of an answer would be the start of the next one.
+                for _ in 0..2 {
+                    let answer = client.get(&path).await;
+                    assert!(answer.complete, "{shown}: {answer:?}");
+                    assert_eq!(answer.body, whole, "{shown}");
+                }
+                let mut client = Client::connect(server.addr).await;
+                let old = format!("GET {path} HTTP/1.0\r\n\r\n");
+                client.send(old.as_bytes()).await;
+                let answer = client.rest().await;
+                let (_, body) = answer.split_once("\r\n\r\n").unwrap();
+                assert_eq!(body, whole, "{shown}, HTTP/1.0");
+            }
+        }
+        server.stop().await;
+    }
+}
+
+/// A handler that hands an upload on, such as to a bucket, may need its length.
+#[tokio::test]
+async fn a_body_that_arrives_slowly_still_has_its_length() {
+    let routes = Routes::new("/").post("/", async |body: Body| body, Access::Public);
+    let service = routes.connect(&Clients::default()).unwrap();
+    for framework in Framework::ALL {
+        let server = framework.serve(service.clone()).await;
+        for (request, length) in [
+            (ask("POST", "/", "", &[b'x'; 100]), Some("100")),
+            (chunked("/", "", &[&[b'x'; 60], &[b'x'; 40]]), None),
+        ] {
+            let mut client = Client::connect(server.addr).await;
+            let (start, rest) = request.split_at(request.len() - 50);
+            client.send(start).await;
+            // The answer begins before the rest arrives, or the test would show nothing.
+            assert!(client.until("\r\n\r\n").await, "{framework:?}");
+            client.send(rest).await;
+            let answer = client.answer(false).await;
+            assert_eq!(answer.header("content-length"), length, "{framework:?}");
+            assert_eq!(answer.body, "x".repeat(100), "{framework:?}");
+            assert!(answer.complete, "{framework:?}");
+        }
+        server.stop().await;
+    }
+}
+
 /// HTTP/1.0 has no chunks. Such a client would take their lengths for a part of the body, and
 /// knows the end of an answer without a length only by the end of the connection.
 #[tokio::test]

@@ -2,14 +2,14 @@
 
 use std::{fmt, future::Future, sync::Arc};
 
-use reqwest::{Method, Url};
+use reqwest::{ClientBuilder, Method, Url};
 use tokio::sync::OnceCell;
 
 use crate::clients::http::{Http, HttpError, Request};
 use crate::clients::providers::gcp::token::{ServiceAccount, Source, Tokens};
 use crate::clients::providers::gcp::trusted::{Bearer, check_urls};
 use crate::clients::providers::gcp::{AccessToken, GcpError, scopes};
-use crate::config::GcpConfig;
+use crate::config::{GcpConfig, HttpConfig};
 use crate::runtime::HealthCheck;
 
 /// A client for Google Cloud. Clones share connections and tokens.
@@ -27,11 +27,21 @@ impl Gcp {
     /// Read the credentials. Nothing is sent, so use [`health`](Self::health) to find out
     /// whether they work.
     pub async fn connect(config: &GcpConfig) -> Result<Self, GcpError> {
-        let http = Http::connect(&config.http).map_err(invalid_http)?;
-        Self::from_client(http, config).await
+        // Another crate can turn on automatic unpacking in all of `reqwest`. Unpacked, a file has
+        // neither the checksum nor the length that Google names.
+        let client = Http::builder(&config.http)
+            .no_gzip()
+            .no_brotli()
+            .no_zstd()
+            .no_deflate();
+        Self::from_client(build(client, &config.http)?, config).await
     }
 
     /// Use an HTTP client the app built itself. Its settings replace `config.http`.
+    ///
+    /// If any crate in the app turns on `gzip`, `brotli`, `zstd` or `deflate` in `reqwest`, build
+    /// this client with `no_gzip()` and so on. Otherwise it unpacks compressed files on their way
+    /// from Cloud Storage, and reading them fails because their checksum no longer matches.
     pub async fn from_client(http: Http, config: &GcpConfig) -> Result<Self, GcpError> {
         let mut config = GcpConfig {
             http: http.config().clone(),
@@ -49,12 +59,10 @@ impl Gcp {
             None => {
                 // The address is on this machine's own network and speaks plain HTTP, so a
                 // proxy must not see the tokens.
-                let direct = Http::builder(&config.http).no_proxy().build();
-                let direct = direct
-                    .map_err(|error| GcpError::InvalidConfig(error.without_url().to_string()))?;
+                let direct = Http::builder(&config.http).no_proxy();
                 Source::Metadata {
                     url: config.metadata_url.clone(),
-                    http: Http::from_client(direct, &config.http).map_err(invalid_http)?,
+                    http: build(direct, &config.http)?,
                     email: OnceCell::new(),
                 }
             }
@@ -155,8 +163,12 @@ impl Gcp {
     }
 }
 
-fn invalid_http(error: HttpError) -> GcpError {
-    GcpError::InvalidConfig(format!("http: {error}"))
+fn build(client: ClientBuilder, config: &HttpConfig) -> Result<Http, GcpError> {
+    client
+        .build()
+        .map_err(|error| HttpError::InvalidConfig(error.without_url().to_string()))
+        .and_then(|client| Http::from_client(client, config))
+        .map_err(|error| GcpError::InvalidConfig(format!("http: {error}")))
 }
 
 /// The service account key and the setting that it came from.

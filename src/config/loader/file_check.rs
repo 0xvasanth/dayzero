@@ -1,8 +1,11 @@
 //! What is refused in a settings file, although it is valid YAML.
 
+use std::collections::BTreeMap;
+
 use serde_json::Value;
 
 use crate::config::loader::error::Mistake;
+use crate::config::loader::merge::SAME_KEY;
 use crate::config::loader::names::{Path, child, env_form};
 use crate::config::loader::nearest::{nearest_first, slips};
 use crate::config::loader::probe::Node;
@@ -31,6 +34,11 @@ impl FileCheck<'_> {
         match lookup(self.tree, path) {
             Some(Value::Object(section)) => {
                 let allowed = self.schema.keys(path);
+                let is_known = |key: &&String| {
+                    let allowed = allowed.as_ref();
+                    allowed.is_none_or(|allowed| allowed.contains(&key.as_str()))
+                };
+                self.check_forms(path, section.keys().filter(is_known), report);
                 for key in section.keys() {
                     let path = child(path, key);
                     match &allowed {
@@ -58,6 +66,35 @@ impl FileCheck<'_> {
                 report.mistakes.push(mistake);
             }
             _ => {}
+        }
+    }
+
+    /// Finds keys that are there twice, in different forms.
+    fn check_forms<'k>(
+        &self,
+        path: &[String],
+        keys: impl Iterator<Item = &'k String>,
+        report: &mut Report,
+    ) {
+        let mut seen: BTreeMap<String, Path> = BTreeMap::new();
+        for key in keys {
+            let here = child(path, key);
+            let Some(first) = seen.insert(self.schema.form(path, key), here.clone()) else {
+                continue;
+            };
+            let place = |path: &Path| {
+                let node = lookup(self.tree, path).unwrap_or(&Value::Null);
+                self.locate(path, node)
+            };
+            let mut sources = vec![place(&first), place(&here)];
+            sources.sort_unstable();
+            sources.dedup();
+            let mistake = Mistake::Invalid {
+                key: here.join("."),
+                sources,
+                reason: SAME_KEY.into(),
+            };
+            report.add(here, mistake);
         }
     }
 

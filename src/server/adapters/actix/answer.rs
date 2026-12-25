@@ -60,8 +60,9 @@ impl Begun {
         }
         let length = head.headers.get(CONTENT_LENGTH);
         let length = length.and_then(|length| length.to_str().ok()?.parse().ok());
-        // The answer to a HEAD has no body, which says nothing about the one of a GET.
-        let length = length.or_else(|| body.size_hint().exact().filter(|_| !asked.is_head));
+        // Without a body, the answer to a HEAD says nothing about the one to a GET.
+        let says = |length: &u64| !asked.is_head || *length > 0;
+        let length = length.or_else(|| body.size_hint().exact().filter(says));
         let (first, is_done) = match body.frame().now_or_never() {
             Some(None) => (None, true),
             Some(first) => (first, body.is_end_stream()),
@@ -149,6 +150,8 @@ impl MessageBody for Outgoing {
             };
             return Poll::Ready(match frame {
                 Some(Ok(frame)) => match frame.into_data() {
+                    // Actix would take it for the end of the body.
+                    Ok(data) if data.is_empty() => continue,
                     Ok(data) => Some(Ok(data)),
                     // Trailers, which Actix cannot send.
                     Err(_) => continue,
