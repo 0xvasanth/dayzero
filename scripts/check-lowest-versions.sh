@@ -31,7 +31,7 @@ dayzero=$PWD
 app=$(mktemp -d)
 trap 'rm -rf "$app"' EXIT
 mkdir "$app/src"
-echo "fn main() {}" >"$app/src/main.rs"
+echo "use dayzero as _; fn main() {}" >"$app/src/main.rs"
 cd "$app"
 
 # Writes into the file `used` what dayzero uses in the app, in lines as above.
@@ -60,16 +60,28 @@ END
         echo "$oldest" | while read -r name version; do
             now=$(sed -n "s/^$name //p" used)
             [ -n "$now" ] || continue
-            for _ in 1 2 3 4 5 6 7 8 9; do
-                [ "$now" != "$version" ] || break
+            tries=0
+            while [ "$now" != "$version" ]; do
+                # Without this, a version that nobody tried would look like one that was too old.
+                tries=$((tries + 1))
+                [ "$tries" -lt 50 ] || { echo "found no oldest version of $name" >&2 && exit 1; }
                 cargo update --quiet --package "$name@$now" --precise "$version" 2>error && break
+                if grep -q "no matching package named \`$name\`" error; then
+                    # It was withdrawn, or never existed. Take the next one.
+                    version=$(echo "$version" | awk -F . '{ print $1 "." $2 "." $3 + 1 }')
+                    continue
+                fi
                 grep -q "failed to select a version" error || { cat error >&2 && exit 1; }
-                # Another crate needs a newer one. Take the oldest that it names, for the crate or for
-                # a part with the same version, such as `serde_core` of `serde`.
-                needed=$(sed -n -e "s/.*the requirement \`$name = \"^\([0-9.]*\)\".*/\1.0.0/p" \
-                    -e "/version for \`$name[_-]/,\$s/.*the requirements \`^\([0-9.]*\)\`.*/\1.0.0/p" error |
-                    cut -d . -f 1-3 | head -n 1)
-                [ -n "$needed" ] && [ "$needed" != "$version" ] || break
+                # Another crate needs a newer one. Take the next that Cargo names, for the crate or for a
+                # part that always has the same version, such as `serde_core` of `serde`.
+                needed=$({
+                    echo "$version"
+                    sed -n -E -e "s/.*\`$name(_core)? = \"[=^]([0-9.]+)\".*/\2.0.0/p" \
+                        -e "/version for \`${name}_/,\$s/.*the requirements \`\^([0-9.]+)\`.*/\1.0.0/p" error |
+                        cut -d . -f 1-3
+                } | sort -u -t . -k 1,1n -k 2,2n -k 3,3n |
+                    awk -v version="$version" 'found { print; exit } $0 == version { found = 1 }')
+                [ -n "$needed" ] || { cat error >&2 && exit 1; }
                 version=$needed
             done
         done
