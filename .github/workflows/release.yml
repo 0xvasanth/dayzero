@@ -1,0 +1,80 @@
+# Publishes the version in `Cargo.toml` if crates.io does not have it yet, see "A release" in
+# CONTRIBUTING.md. A push that leaves the version alone only runs the checks.
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# One after the other, and none is left out, so that the push with the new version publishes it.
+concurrency:
+  group: release
+  queue: max
+
+# Said in full, bash also stops at a failure in front of a pipe.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      number: ${{ steps.look.outputs.number }}
+      published: ${{ steps.look.outputs.published }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: look
+        run: |
+          number=$(cargo metadata --no-deps --format-version 1 |
+            jq -er '.packages[] | select(.name == "dayzero").version')
+          published=$(scripts/is-published.sh "$number")
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+          echo "published=$published" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: [checks, version]
+    if: needs.version.outputs.published == 'false'
+    runs-on: ubuntu-latest
+    # crates.io lets this file publish from this environment, so there is no token to keep.
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      # Builds the package from its own files, before the login, which ends after 30 minutes.
+      - run: cargo package --locked --all-features
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: login
+      # Asks again, because an earlier attempt may have got this far.
+      - run: |
+          published=$(scripts/is-published.sh "$NUMBER")
+          if [ "$published" = false ]; then
+            cargo publish --locked --no-verify
+          fi
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.login.outputs.token }}
+          NUMBER: ${{ needs.version.outputs.number }}
+
+  release:
+    needs: [version, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # Makes the tag as well.
+      - run: |
+          gh release view "v$NUMBER" ||
+            gh release create "v$NUMBER" --target "$GITHUB_SHA" --generate-notes
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ needs.version.outputs.number }}

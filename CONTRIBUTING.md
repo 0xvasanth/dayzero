@@ -54,3 +54,28 @@ Nothing notices if it is missing in one of these:
 A client of a new kind also needs its line in `own_providers` in [`src/app/own.rs`](src/app/own.rs),
 or nobody watches the one that an app brings itself. If it has to finish something when the app
 stops, [`src/clients/close.rs`](src/clients/close.rs) needs one as well.
+
+## A release
+
+1. Raise `version` in [`Cargo.toml`](Cargo.toml). `cargo check` takes it over into `Cargo.lock`.
+2. Put the same number into the [README](README.md), and into the
+   [manifest](examples/starter/Cargo.toml) and the [guide](examples/starter/README.md) of the starter
+   app. `cargo test --all-features --test documented_features` fails until they agree.
+3. Merge it into `main`. [`release.yml`](.github/workflows/release.yml) runs all checks. If
+   crates.io does not have the version yet, it publishes it, tags the commit and writes a release
+   on GitHub.
+
+A published version is final: it can be yanked, but neither changed nor deleted. If a job fails,
+choose "Re-run failed jobs" on GitHub. What is done already is not done twice. If crates.io has the
+version in the end but GitHub has no release, make it by hand, for the commit of that run:
+
+```sh
+gh release create vX.Y.Z --target <commit> --generate-notes
+```
+
+There is no token to keep, because crates.io trusts the workflow. An owner sets that up once:
+
+- On GitHub, in the settings of the repository: an environment `release`, which only the branch
+  `main` may use. Without that rule, a changed workflow on any branch could publish.
+- On crates.io, in the settings of the crate, under "Trusted Publishing": owner `0xvasanth`,
+  repository `dayzero`, workflow `release.yml`, environment `release`.

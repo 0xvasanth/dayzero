@@ -5,8 +5,7 @@ models, and it brings the rest. That is settings, logs, errors, health checks, a
 clients for services such as Postgres, Redis and S3. Each service is a feature, so an app compiles
 only what it uses.
 
-> **This is early.** The version is 0.0.2, names and settings will still change, and no app runs on
-> it in production yet.
+> **This is early.** Names and settings will still change, and no app runs on it in production yet.
 
 ## An app
 
