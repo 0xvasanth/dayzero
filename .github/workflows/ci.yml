@@ -65,6 +65,16 @@ jobs:
           workspaces: ". -> target/features"
       - run: scripts/check-features.sh
 
+  lowest-versions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target/lowest"
+      - run: scripts/check-lowest-versions.sh
+
   # Shows in the summary of the run when a change makes a usual app slower to build. It has no cache,
   # which would hide that, and no limit, because the machines of GitHub differ.
   build-time:

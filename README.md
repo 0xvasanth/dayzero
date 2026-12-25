@@ -17,7 +17,7 @@ the code below calls the library `notes`. No feature is on by default.
 
 ```toml
 [dependencies]
-dayzero = { version = "0.0.2", features = ["axum", "seaorm", "postgres"] }
+dayzero = { version = "0.0.3", features = ["axum", "seaorm", "postgres"] }
 serde = { version = "1", features = ["derive"] }
 ```
 
@@ -345,6 +345,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-features --all-targets -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --all-features --no-deps
 scripts/check-features.sh            # every feature on its own
+scripts/check-lowest-versions.sh     # the oldest versions of the dependencies
 ```
 
 A test whose service does not answer is skipped and says so. In CI it fails, and with
