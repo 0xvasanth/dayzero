@@ -97,7 +97,7 @@ fn otel(endpoint: String) -> OtelConfig {
 fn json_logs(level: &str) -> LogConfig {
     LogConfig {
         level: level.into(),
-        format: LogFormat::Json,
+        format: Some(LogFormat::Json),
         ..Default::default()
     }
 }

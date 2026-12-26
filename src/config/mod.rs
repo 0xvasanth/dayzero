@@ -20,8 +20,8 @@
 //!
 //! `NOTES_DATABASE_URL` is the variable for `url` in the section `database`. Passwords and keys
 //! belong in variables: in production, one that stands in a file stops the start. A debug build
-//! also takes variables from the file `.env` beside `config`. See [`Loader`] for every rule, and
-//! for sections of your own.
+//! also takes variables from the file `.env` beside `config`. An app can do without the files:
+//! [`Loader::without_files`]. See [`Loader`] for every rule, and for sections of your own.
 
 mod app_name;
 mod aws;

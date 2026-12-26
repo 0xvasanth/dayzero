@@ -40,6 +40,10 @@ pub enum InitError {
 /// The filter is `config.level`, unless `RUST_LOG` is set and not empty.
 /// The pretty format has colours in a terminal, unless `NO_COLOR` is set.
 ///
+/// An empty `config.format` counts as pretty here, because this function does not know the
+/// environment. In a [`Config`](crate::config::Config) that was loaded it is filled in, and
+/// [`LogFormat::usual_in`] does the same for settings of your own.
+///
 /// In `config.level`, a word on its own must be a level. To filter one target,
 /// write `my_app=debug`. `RUST_LOG` also accepts a bare target name, as usual.
 pub fn init(config: &LogConfig) -> Result<(), InitError> {
@@ -85,7 +89,7 @@ fn output<S>(config: &LogConfig) -> BoxedLayer<S>
 where
     S: Subscriber + for<'a> LookupSpan<'a> + Send + Sync,
 {
-    match config.format {
+    match config.format.unwrap_or(LogFormat::Pretty) {
         LogFormat::Pretty => fmt::layer().with_ansi(has_colours()).boxed(),
         LogFormat::Json => {
             let mut layer = CloudJsonLayer::default();

@@ -43,6 +43,22 @@ pub struct DatabaseConfig {
     #[serde(default = "default_connect_timeout_secs")]
     #[serde(deserialize_with = "time_limit")]
     pub connect_timeout_secs: u64,
+    /// Seconds that a query of Toasty may take. After that it fails, and its connection is
+    /// replaced. 0 for no limit.
+    ///
+    /// Toasty goes on waiting for the answer when the caller has given up. Without this limit, a
+    /// query in a network that went silent would keep its connection for good. SeaORM ignores this
+    /// setting: it replaces a connection that still does not answer a few seconds after its caller
+    /// gave up, so a limit around the call is enough.
+    ///
+    /// The default is longer than that of `server.time_limit_secs`. A query that really needs
+    /// longer fails as well, so raise it, or set 0, for an app with long queries in its jobs or in
+    /// routes with a longer `time_limit`. Migrations have no such limit.
+    ///
+    /// The database may go on with such a query until it is done, or save such a transaction. Until
+    /// then its connection comes on top of `pool_size`.
+    #[serde(default = "default_query_timeout_secs")]
+    pub query_timeout_secs: u64,
     /// Seconds before an unused connection is closed. 0 for no limit.
     #[serde(default = "default_idle_timeout_secs")]
     pub idle_timeout_secs: u64,
@@ -79,6 +95,7 @@ impl DatabaseConfig {
             url: url.into(),
             pool_size: default_pool_size(),
             connect_timeout_secs: default_connect_timeout_secs(),
+            query_timeout_secs: default_query_timeout_secs(),
             idle_timeout_secs: default_idle_timeout_secs(),
             max_lifetime_secs: default_max_lifetime_secs(),
             migration_wait_secs: default_migration_wait_secs(),
@@ -110,6 +127,9 @@ fn default_pool_size() -> u32 {
 fn default_connect_timeout_secs() -> u64 {
     30
 }
+fn default_query_timeout_secs() -> u64 {
+    60
+}
 fn default_idle_timeout_secs() -> u64 {
     600
 }
@@ -127,6 +147,7 @@ impl fmt::Debug for DatabaseConfig {
             url,
             pool_size,
             connect_timeout_secs,
+            query_timeout_secs,
             idle_timeout_secs,
             max_lifetime_secs,
             migration_wait_secs,
@@ -137,6 +158,7 @@ impl fmt::Debug for DatabaseConfig {
             .field("url", &redact_url(url))
             .field("pool_size", pool_size)
             .field("connect_timeout_secs", connect_timeout_secs)
+            .field("query_timeout_secs", query_timeout_secs)
             .field("idle_timeout_secs", idle_timeout_secs)
             .field("max_lifetime_secs", max_lifetime_secs)
             .field("migration_wait_secs", migration_wait_secs)
@@ -149,6 +171,7 @@ impl fmt::Debug for DatabaseConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::ServerConfig;
 
     #[test]
     fn a_named_database_has_the_same_defaults_and_checks_as_the_main_one() {
@@ -172,6 +195,13 @@ mod tests {
         let inner = r#"{"url": "postgres://b", "named": {"x": {"url": "postgres://c"}}}"#;
         let error = read(inner).unwrap_err().to_string();
         assert!(error.contains(NAMED_INSIDE), "{error}");
+    }
+
+    /// Otherwise it would end a query that a request still waits for.
+    #[test]
+    fn a_query_may_take_longer_than_a_request() {
+        let database = DatabaseConfig::new("postgres://localhost/a");
+        assert!(database.query_timeout_secs > ServerConfig::default().time_limit_secs);
     }
 
     #[test]

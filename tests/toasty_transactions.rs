@@ -10,9 +10,11 @@ mod common;
 mod database;
 
 use std::cell::Cell;
+use std::time::{Duration, Instant};
 
-use database::TestDb;
 use database::nested::{self, IDS, Step, TAKEN, expected, finish, give_up_when, ids_of, wait_for};
+use database::{TestDb, count, soon};
+use dayzero::config::DatabaseConfig;
 use dayzero::database::{toasty::connect, transaction};
 use dayzero::toasty::{self, Db, Transaction};
 use dayzero::{Error, Result};
@@ -135,5 +137,52 @@ async fn giving_up_an_inner_transaction_at_any_moment_loses_nothing() {
         if inner.is_some() {
             break;
         }
+    }
+}
+
+/// The row 2 belongs to a transaction of somebody else, so adding it waits for that one. It is
+/// added together with 3, and Toasty itself undoes such a pair when it fails.
+#[tokio::test]
+async fn a_query_over_its_limit_ends_the_whole_transaction_at_once() {
+    /// The connections that have not ended yet, apart from the one that asks.
+    const BUSY: &str = "SELECT count(*) FROM pg_stat_activity WHERE state <> 'idle' \
+         AND datname = current_database() AND pid <> pg_backend_pid()";
+
+    let Some((test, _)) = open().await else {
+        return;
+    };
+    let config = DatabaseConfig {
+        query_timeout_secs: 2,
+        ..test.config.clone()
+    };
+    let db = connect(&config, toasty::models!(Item)).await.unwrap();
+    for ignores_the_error in [false, true] {
+        let other = test.client().await;
+        let hold = "BEGIN; INSERT INTO items VALUES (2)";
+        other.batch_execute(hold).await.unwrap();
+
+        let started = Instant::now();
+        let result = transaction(&db, async |tx| {
+            add(tx, 1).await?;
+            let pair = (
+                toasty::create!(Item { id: 3 }),
+                toasty::create!(Item { id: 2 }),
+            );
+            let added = toasty::batch(pair).exec(tx).await;
+            if ignores_the_error {
+                assert!(added.is_err() && add(tx, 4).await.is_err());
+                return Ok(());
+            }
+            added?;
+            Ok(())
+        });
+        assert_eq!(soon(result).await.unwrap_err().status, 503);
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(5), "{took:?}");
+
+        // Now the database could finish the query that nobody waits for any more.
+        other.batch_execute("ROLLBACK").await.unwrap();
+        soon(async { while count(&other, BUSY).await > 0 {} }).await;
+        assert_eq!(saved(&db, 1..5).await, [0; 0]);
     }
 }

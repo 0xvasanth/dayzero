@@ -82,6 +82,12 @@ fn secrets_outside_the_usual_place_are_hidden() {
         ("host=db user=u password=secret", "***"),
         ("postgres://user:secret", "postgres://user:***"),
         ("postgres://user:sec/ret", "postgres://user:***"),
+        // A blank or a new line around it.
+        ("\npostgres://user:secret", "postgres://user:***"),
+        (
+            " postgres://user:secret@host/db\n",
+            "postgres://user:***@host/db",
+        ),
     ] {
         assert_eq!(redact_url(url), expected);
     }

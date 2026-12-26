@@ -20,7 +20,7 @@ fn defaults_apply_when_only_the_database_url_is_set() {
     assert_eq!(config.jobs.tries, 13);
     assert_eq!(config.jobs.lease_secs, 45);
     assert_eq!(config.server.addr(), "0.0.0.0:8080");
-    assert_eq!(config.log.format, LogFormat::Pretty);
+    assert_eq!(config.log.format, None);
 }
 
 #[test]
@@ -60,7 +60,7 @@ fn variables_override_every_default() {
     assert_eq!(config.jobs.lease_secs, 120);
     assert_eq!(config.server.port, 9000);
     assert!(config.server.hsts);
-    assert_eq!(config.log.format, LogFormat::Json);
+    assert_eq!(config.log.format, Some(LogFormat::Json));
     assert_eq!(config.log.gcp_project.as_deref(), Some("proj-123"));
     let storage = config.storage.unwrap();
     assert_eq!(storage.public_base_url, "https://cdn.example.com");
@@ -206,7 +206,7 @@ fn dotenv_file_is_opt_in_and_loses_to_real_variables() {
     assert_eq!(with.server.port, 2);
     assert_eq!(with.log.level, "info");
     // A blank real variable is unset, so it does not hide the file's value.
-    assert_eq!(with.log.format, LogFormat::Json);
+    assert_eq!(with.log.format, Some(LogFormat::Json));
 }
 
 #[test]

@@ -11,7 +11,8 @@ use crate::server::routes::Access;
 use crate::server::routes::argument::{Need, Needs};
 use crate::server::routes::arguments::WhoIsCalling;
 use crate::server::routes::missing::{
-    left_to_the_app, missing, refused_in_production, stand_ins, takes_the_body,
+    has_the_rules_of_production, left_to_the_app, missing, refused_in_production, stand_ins,
+    takes_the_body,
 };
 use crate::server::routes::service::{Place, Service};
 use crate::server::routes::table::{Route, Routes};
@@ -52,10 +53,7 @@ impl Routes {
             let before = mistakes.len();
             mistakes.extend(stand_ins.map(refused_in_production));
             if mistakes.len() > before {
-                let name = environment.name();
-                mistakes.push(format!(
-                    "The environment is `{name}`: only `development` and `test` have other rules"
-                ));
+                mistakes.push(has_the_rules_of_production(environment));
             }
         }
         for (at, layer) in outer.iter().enumerate() {

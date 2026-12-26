@@ -4,8 +4,8 @@
 use crate::app::App;
 use crate::app::command::Command;
 use crate::clients::{Planned, with_named};
-use crate::config::{Config, QueueConfig, QueueKind};
-use crate::server::routes::{Need, refused_in_production, stand_ins};
+use crate::config::{Config, Environment, QueueConfig, QueueKind};
+use crate::server::routes::{Need, has_the_rules_of_production, refused_in_production, stand_ins};
 
 impl App {
     /// Why the app cannot start with its stand-ins. Where they are fine, the log names them.
@@ -22,8 +22,12 @@ impl App {
         let found = self.found_stand_ins(config, planned, queue, has);
         let apart = queue.and_then(|queue| self.queue_apart(queue, command));
         if config.environment.is_production() {
+            // Whoever wrote `production` knows, and without a name the start says so anyway.
+            let is_named = config.environment != Environment::default();
+            let rules = (is_named && !found.is_empty())
+                .then(|| has_the_rules_of_production(&config.environment));
             let refused = found.into_iter().map(refused_in_production);
-            return refused.chain(apart).collect();
+            return refused.chain(apart).chain(rules).collect();
         }
         for what in found {
             tracing::info!("{what}. Production would not accept that");

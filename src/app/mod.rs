@@ -71,7 +71,8 @@ impl App {
     /// An app with this name. The name is also the start of its environment variables, so
     /// `notes` reads `NOTES_ENV`.
     ///
-    /// The settings are in the folder `config` and in variables. For a developer's own machine, a
+    /// The settings are in the folder `config` and in variables, or only in variables: see
+    /// [`without_settings_files`](Self::without_settings_files). For a developer's own machine, a
     /// debug build also takes variables from the file `.env` beside that folder. A real variable
     /// of the same name wins, and a build with `--release` never reads the file. Its values are
     /// for the settings only: code that reads the environment itself, such as the AWS SDK, does

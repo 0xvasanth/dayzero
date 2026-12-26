@@ -26,8 +26,9 @@ const PING_EVERY: Duration = Duration::from_secs(15);
 /// Neither an error nor the result shows the password.
 ///
 /// When the network goes silent, the next call on such a connection fails after a few seconds, and
-/// the pool replaces it. A query that is already running then has no limit of its own, so put
-/// one around it, as a time limit for requests does.
+/// the pool replaces it. A query that is already running then fails after `query_timeout_secs`. A
+/// limit around the call, such as the one for requests, ends the wait sooner, but the connection
+/// is only replaced after that time.
 pub async fn connect(config: &DatabaseConfig, models: ModelSet) -> Result<Db, DatabaseError> {
     let driver = LazyDriver::new(config).await?;
     if config.required {

@@ -54,9 +54,10 @@ use crate::config::loader::variables::Dotenv;
 /// and `MYAPP_NOTES_LIMITS_FREE_PLAN` changes the `free-plan` that a file has in `notes.limits`.
 ///
 /// `base.yaml` is optional. The file of the environment is optional only in `development` and
-/// `test`: every other name without a file is taken for a misspelt one. In production, a
-/// password or key in a file is an error. A setting counts as one if its name ends in a word
-/// such as `password`, `secret`, `token` or `key`, or if its value is a URL with a password.
+/// `test`: every other name without a file is taken for a misspelt one. An app that has no files
+/// at all says so with [`without_files`](Self::without_files). In production, a password or key in
+/// a file is an error. A setting counts as one if its name ends in a word such as `password`,
+/// `secret`, `token` or `key`, or if its value is a URL with a password.
 ///
 /// Every mistake in the files and variables is reported at once, see [`Error`].
 ///
@@ -96,6 +97,8 @@ pub struct Loader {
     pub(crate) prefix: String,
     pub(crate) dotenv: Option<Dotenv>,
     pub(crate) config_dir: PathBuf,
+    /// Whether the app has settings files at all.
+    pub(crate) has_files: bool,
     pub(crate) environment: Option<String>,
     pub(crate) aliases: Vec<(String, String)>,
     pub(crate) ignored: Vec<String>,
@@ -111,6 +114,7 @@ impl fmt::Debug for Loader {
         f.debug_struct("Loader")
             .field("prefix", &self.prefix)
             .field("config_dir", &self.config_dir)
+            .field("has_files", &self.has_files)
             .field("environment", &self.environment)
             .field("aliases", &self.aliases)
             .field("ignored", &self.ignored)
@@ -125,6 +129,7 @@ impl Loader {
             prefix: prefix.into().trim_end_matches('_').to_string(),
             dotenv: None,
             config_dir: PathBuf::from("config"),
+            has_files: true,
             environment: None,
             aliases: Vec::new(),
             ignored: Vec::new(),

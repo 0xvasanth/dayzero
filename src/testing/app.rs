@@ -21,6 +21,7 @@ use crate::{Error, Result};
 ///
 /// - The environment is `test`, so the settings come from `config/base.yaml`,
 ///   `config/test.yaml` if there is one, and the variables, in a debug build also those in `.env`.
+///   After [`App::without_settings_files`] only the variables count.
 /// - Each test gets a new, empty database on the same server, with the migrations run, and one
 ///   more for each other database in the settings. They are deleted at the end, also when the
 ///   test fails. The user in the settings needs the right to create one:

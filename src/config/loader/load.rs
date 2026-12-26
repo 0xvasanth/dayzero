@@ -36,26 +36,34 @@ impl Loader {
             for section in &self.sections {
                 (section.read)(section.name, reader, &mut own);
             }
+            let mut config = config?;
+            config.log.fill_in_format(&environment);
             Some(Config {
                 environment,
                 own,
-                ..config?
+                ..config
             })
         })
     }
 
     /// Only the `log` section, also when there are mistakes elsewhere, so that they can be logged
-    /// in the format that the settings ask for. What cannot be used in it is left out. `None` if
-    /// nothing could be read.
-    pub(crate) fn log_settings(&self) -> Option<LogConfig> {
-        let own = self.sections.iter().map(|own| (own.name, own.probe));
-        let schema = Schema::new(dayzero_setting, own.collect());
-        let mut log = None;
+    /// in the right format. What cannot be used in it is left out.
+    pub(crate) fn log_settings(&self) -> LogConfig {
+        // A mistake in the app's own sections would end the reading before it comes to the log.
+        let loader = Self {
+            sections: Vec::new(),
+            ..self.clone()
+        };
+        let schema = Schema::new(dayzero_setting, Vec::new());
+        let mut log = LogConfig::default();
+        let mut environment = Environment::default();
         // Reading ends with an error in any case, because it builds nothing else.
-        let _ = self.read(&schema, |reader, _| {
-            log = reader.read(&["log".to_owned()]);
+        let _ = loader.read(&schema, |reader, named| {
+            log = reader.read(&["log".to_owned()]).unwrap_or_default();
+            environment = named;
             None::<()>
         });
+        log.fill_in_format(&environment);
         log
     }
 

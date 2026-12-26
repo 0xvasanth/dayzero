@@ -9,6 +9,9 @@ use crate::{Named, Result};
 /// `db` is the connection of either ORM. The transaction is saved when `work` returns `Ok`. It is
 /// undone when `work` returns an error or panics, and when the caller gives up.
 ///
+/// Nobody can tell while it is being saved. If the caller gives up at that moment, the connection
+/// is lost, or `query_timeout_secs` is over, everything may be saved although there is no `Ok`.
+///
 #[cfg_attr(feature = "seaorm", doc = "```no_run")]
 #[cfg_attr(not(feature = "seaorm"), doc = "```ignore")]
 /// use dayzero::{Result, database::transaction, sea_orm::{ActiveModelTrait, DbConn}};

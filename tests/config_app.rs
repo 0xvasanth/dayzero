@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::process::Command;
 
 use common::{files, only};
-use dayzero::config::{Config, Environment, Loader, Mistake};
+use dayzero::config::{Config, Environment, Loader, LogConfig, LogFormat, Mistake};
 use serde::Deserialize;
 use tempfile::TempDir;
 
@@ -73,6 +73,113 @@ fn a_misspelt_environment_is_refused_and_the_existing_files_are_named() {
     assert!(matches!(only(&error), Mistake::Setup(_)), "{error}");
     // Capitals make another name, so it does not relax anything.
     assert!(Environment::new("Development").is_production());
+
+    // Without any file, the app may be one that has none.
+    let empty = files([]);
+    for folder in [empty.path().to_owned(), empty.path().join("nowhere")] {
+        let loader = notes(&empty).config_dir(&folder).environment("production");
+        let error = loader.load_config().unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "the environment `production` needs a file {}/production.yaml; there are no \
+                 settings files. Only `development` and `test` work without one. An app without \
+                 settings files says so with `App::without_settings_files`, or with \
+                 `Loader::without_files`",
+                folder.display()
+            )
+        );
+    }
+}
+
+/// Each of the YAML files would be a mistake if it was read.
+#[test]
+fn without_files_every_environment_works_and_no_file_counts() {
+    let broken = "server: {port: 1";
+    let dir = files([
+        ("base.yaml", broken),
+        ("production.yaml", broken),
+        ("development.yaml", broken),
+        (".env", "NOTES_SERVER_PORT=2\n"),
+    ]);
+    // In an app with files, the last two are refused as names.
+    let production = [
+        "production",
+        "staging",
+        "prodcution",
+        "base",
+        "eu/production",
+    ];
+    for name in production.into_iter().chain(["development", "test"]) {
+        let loader = notes(&dir).vars([("NOTES_ENV", name)]).without_files();
+        for loader in [loader.clone(), loader.config_dir(dir.path())] {
+            let config = loader.load_config().unwrap();
+            assert_eq!(config.environment.name(), name);
+            assert_eq!(
+                config.environment.is_production(),
+                production.contains(&name)
+            );
+            assert_eq!(config.server.port, 8080);
+            loader.load::<BTreeMap<String, String>>().unwrap();
+            // It holds variables.
+            let config = loader.dotenv_path(dir.path().join(".env")).load_config();
+            assert_eq!(config.unwrap().server.port, 2);
+        }
+    }
+    let unnamed = notes(&dir).without_files().load_config().unwrap();
+    assert!(unnamed.environment.is_production());
+    let nameless = notes(&dir).without_files().environment("").load_config();
+    assert!(matches!(only(&nameless.unwrap_err()), Mistake::Setup(_)));
+}
+
+// What depends on the environment
+
+/// Nobody should have to remember the format for a log collector.
+#[test]
+fn the_format_of_the_logs_follows_the_environment_unless_it_is_set() {
+    let dir = files([
+        ("base.yaml", "log: {format: pretty}"),
+        ("staging.yaml", ""),
+        // Takes back what `base.yaml` says.
+        ("production.yaml", "log: {format: }"),
+        ("development.yaml", "log: {format: }"),
+        ("test.yaml", "log: {format: json}"),
+    ]);
+    let set = |environment: &str, format: &'static str| {
+        let loader = notes(&dir).environment(environment);
+        let config = loader.vars([("NOTES_LOG_FORMAT", format)]).load_config();
+        config.unwrap().log.format
+    };
+    for (environment, in_files) in [
+        ("production", LogFormat::Json),
+        ("staging", LogFormat::Pretty),
+        ("development", LogFormat::Pretty),
+        ("test", LogFormat::Json),
+    ] {
+        assert_eq!(set(environment, ""), Some(in_files), "{environment}");
+        assert_eq!(set(environment, "json"), Some(LogFormat::Json));
+        assert_eq!(set(environment, "pretty"), Some(LogFormat::Pretty));
+    }
+
+    #[derive(Deserialize)]
+    struct Own {
+        #[serde(default)]
+        log: LogConfig,
+    }
+    for (name, usual) in [
+        ("", LogFormat::Json),
+        ("production", LogFormat::Json),
+        ("staging", LogFormat::Json),
+        ("development", LogFormat::Pretty),
+        ("test", LogFormat::Pretty),
+    ] {
+        let loader = notes(&dir).without_files().vars([("NOTES_ENV", name)]);
+        let config = loader.load_config().unwrap();
+        assert_eq!(config.log.format, Some(usual), "`{name}`");
+        assert_eq!(LogFormat::usual_in(&config.environment), usual, "`{name}`");
+        // An app with a type of its own sees that nobody has set it.
+        assert_eq!(loader.load::<Own>().unwrap().log.format, None);
+    }
 }
 
 /// Runs in a child process, which has its own directory and environment.
@@ -424,22 +531,24 @@ fn a_password_below_a_name_that_no_variable_reaches_hides_neither_mistake() {
     assert_eq!((named.url.as_str(), named.pool_size), (url, 2));
 }
 
-/// In production, the advice for a missing key does not lead into the next mistake.
+/// In production, the advice for a missing key does not lead into the next mistake. Nor does it
+/// name a file in an app that has none.
 #[test]
-fn a_missing_key_is_asked_for_as_a_variable_in_production() {
+fn a_missing_key_is_asked_for_as_a_variable_in_production_and_without_files() {
     #[derive(Debug, Clone, Deserialize)]
     #[allow(dead_code)]
     struct Own {
         signing_key: String,
     }
     let dir = files([]);
-    let load = |environment: &str| {
-        let mut loader = notes(&dir).section::<Own>("own");
+    let load_with = |loader: Loader, environment: &str| {
+        let mut loader = loader.section::<Own>("own");
         if !environment.is_empty() {
             loader = loader.environment(environment);
         }
         loader.load_config().unwrap_err().to_string()
     };
+    let load = |environment: &str| load_with(notes(&dir), environment);
     assert_eq!(
         load(""),
         "missing setting `own.signing_key`: set NOTES_OWN_SIGNING_KEY; production allows no \
@@ -448,5 +557,22 @@ fn a_missing_key_is_asked_for_as_a_variable_in_production() {
     assert_eq!(
         load("test"),
         "missing setting `own.signing_key`: set NOTES_OWN_SIGNING_KEY or add it to a settings file"
+    );
+    for environment in ["", "staging", "test"] {
+        assert_eq!(
+            load_with(notes(&dir).without_files(), environment),
+            "missing setting `own.signing_key`: set NOTES_OWN_SIGNING_KEY"
+        );
+    }
+    // A setting that is not secret, and one of a section that can have several variables.
+    let loader = notes(&dir)
+        .without_files()
+        .vars([("NOTES_DATABASE_POOL_SIZE", "3")])
+        .section::<NotesSettings>("notes");
+    assert_eq!(
+        loader.load_config().unwrap_err().to_string(),
+        "the settings have 2 mistakes:\n\
+         - missing setting `database.url`: set NOTES_DATABASE_URL or DATABASE_URL\n\
+         - missing setting `notes.max_notes`: set NOTES_NOTES_MAX_NOTES"
     );
 }

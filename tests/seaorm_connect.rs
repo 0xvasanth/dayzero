@@ -42,9 +42,10 @@ impl Orm for SeaOrm {
         pool.begin().await.unwrap()
     }
 
-    async fn sleep(pool: &DbConn, secs: u32) {
+    async fn sleep(pool: &DbConn, secs: u32) -> dayzero::Result<()> {
         let query = format!("SELECT 1 FROM pg_sleep({secs})");
-        run(pool, &query).await.unwrap();
+        assert_eq!(run(pool, &query).await?, 1);
+        Ok(())
     }
 }
 
@@ -114,4 +115,14 @@ async fn a_silent_network_fails_the_health_check_and_does_not_keep_the_pool() {
 #[tokio::test]
 async fn a_cancelled_query_gives_its_connection_back() {
     connections::a_cancelled_query_gives_its_connection_back::<SeaOrm>(60).await;
+}
+
+#[tokio::test]
+async fn queries_in_a_silent_network_do_not_keep_a_pool_of_one() {
+    connections::queries_in_a_silent_network_do_not_keep_the_pool::<SeaOrm>(1).await;
+}
+
+#[tokio::test]
+async fn queries_in_a_silent_network_do_not_keep_a_pool_of_three() {
+    connections::queries_in_a_silent_network_do_not_keep_the_pool::<SeaOrm>(3).await;
 }

@@ -17,7 +17,7 @@
 //! | Somebody else changed it first | 409 | `RESOURCE_CONFLICT` |
 //! | A value that Postgres cannot use: a text with NUL, a number or date out of range, or a broken search pattern | 422 | `VALIDATION_ERROR` |
 //! | A rule of the table refuses it, such as a check, a needed value, a reference or the length of a text | 422 | `BUSINESS_RULE_VIOLATION` |
-//! | The database is away or overloaded, or two transactions got in each other's way | 503 | `SERVICE_UNAVAILABLE` |
+//! | The database is away or overloaded, two transactions got in each other's way, or a query of Toasty took longer than [`query_timeout_secs`](crate::config::DatabaseConfig::query_timeout_secs) | 503 | `SERVICE_UNAVAILABLE` |
 //! | Anything else, such as a missing table. The log has the text | 500 | `INTERNAL_SERVER_ERROR` |
 //!
 //! SeaORM's `one` returns an `Option`, so a missing row is `ok_or(Error::not_found("note"))?`.

@@ -34,7 +34,9 @@ queue:
 ```
 
 `config/production.yaml` holds only what is different there. Passwords and keys come from variables
-such as `NOTES_DATABASE_URL`, which is `url` in the section `database` of the app `notes`.
+such as `NOTES_DATABASE_URL`, which is `url` in the section `database` of the app `notes`. An app
+that has no settings files says so with `App::without_settings_files`, and takes everything from
+variables.
 
 **3. Write the routes and jobs.** A handler asks for a client by naming it as an argument.
 
@@ -134,7 +136,8 @@ docker run -d -p 127.0.0.1:5432:5432 -e POSTGRES_USER=notes \
 `NOTES_ENV` names the environment. Without it the rules of production apply, and those refuse files
 on disk and a queue in memory. It can also be in a file `.env` beside `config/`, with the other
 variables of your machine. Only a debug build reads that file, and a real variable of the same name
-wins over it.
+wins over it. In `development` and `test` the logs are lines to read, and everywhere else they are
+JSON for a log collector. The setting `log.format` changes that.
 
 ```sh
 NOTES_ENV=development cargo run

@@ -9,6 +9,20 @@ use crate::observability::log;
 use crate::{Error, Result};
 
 impl App {
+    /// Read the settings from variables alone, those in `.env` included. Then `NOTES_ENV` can have
+    /// any name, and the rules of production apply to all but `development` and `test`. In an app
+    /// with settings files, each of those names needs a file, because it could be misspelt.
+    ///
+    /// ```
+    /// use dayzero::App;
+    ///
+    /// let app = App::new("notes").without_settings_files();
+    /// ```
+    pub fn without_settings_files(mut self) -> Self {
+        self.loader = self.loader.without_files();
+        self
+    }
+
     /// Read every source. The error names all mistakes.
     pub(crate) fn read_settings(&self) -> Result<Config> {
         let config = self.loader.load_config();
@@ -34,6 +48,9 @@ impl App {
     /// Without a file only variables count, and everything in the files seems to be missing.
     /// Mostly the app was then started somewhere else.
     fn missing_files(&self, environment: Option<&str>) -> Option<String> {
+        if !self.loader.has_files {
+            return None;
+        }
         let folder = &self.loader.config_dir;
         let names = file_names(environment);
         if names.iter().any(|name| folder.join(name).exists()) {
@@ -56,25 +73,27 @@ impl App {
             true => "The file `.env` can hold it",
             false => "The file `.env` does not count, because this build is not a debug build",
         };
+        let unread = match self.loader.has_files {
+            true => ", and no file such as `development.yaml` is read",
+            false => "",
+        };
         format!(
-            "No environment was named, so the rules of production apply, and no file such as \
-             `development.yaml` is read. On your own machine, set {}=development. {dotenv}",
+            "No environment was named, so the rules of production apply{unread}. On your own \
+             machine, set {}=development. {dotenv}",
             self.loader.environment_variable()
         )
     }
 
     /// [`log_refusal`] for settings that could not be read, except for those of the log.
     pub(super) fn log_unreadable(&self, error: &Error) {
-        if let Some(settings) = self.loader.log_settings() {
-            log_refusal(&settings, error);
-        }
+        log_refusal(&self.loader.log_settings(), error);
     }
 }
 
-/// Write the error as one JSON line, if the settings ask for JSON. A collector of logs has to
-/// understand why the app does not start, also when the log itself is the reason.
+/// Write the error as one JSON line, if the logs are JSON. A collector of logs has to understand
+/// why the app does not start, also when the log itself is the reason.
 pub(super) fn log_refusal(settings: &LogConfig, error: &Error) {
-    if settings.format == LogFormat::Json {
+    if settings.format == Some(LogFormat::Json) {
         // If the log runs already, the line goes there.
         log::init_for_errors(settings).ok();
         log_error(error);

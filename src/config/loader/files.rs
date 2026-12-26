@@ -35,6 +35,25 @@ fn file_name(name: &str) -> String {
 }
 
 impl Loader {
+    /// Reads no settings files, for an app that has all its settings in variables. Every name of
+    /// an environment then works, and the rules of production still apply to all but `development`
+    /// and `test`. A `.env` file holds variables, so it is still read if you ask for it.
+    ///
+    /// ```
+    /// use dayzero::config::Loader;
+    ///
+    /// let variables = [("NOTES_ENV", "production"), ("PORT", "9000")];
+    /// let config = Loader::new("NOTES").without_files().vars(variables).load_config()?;
+    ///
+    /// assert!(config.environment.is_production());
+    /// assert_eq!(config.server.port, 9000);
+    /// # Ok::<(), dayzero::config::Error>(())
+    /// ```
+    pub fn without_files(mut self) -> Self {
+        self.has_files = false;
+        self
+    }
+
     pub(crate) fn environment_variable(&self) -> String {
         format!("{}_ENV", self.prefix)
     }
@@ -49,17 +68,18 @@ impl Loader {
             Some(name) => (Some(name.as_str()), "the environment name"),
             None => (variables.get(&variable)?, variable.as_str()),
         };
+        let is_no_file = |name: &str| name == BASE || name.contains(['/', '\\']);
         match name {
-            Some(name) if name.is_empty() || name == BASE || name.contains(['/', '\\']) => {
-                Err(Mistake::Setup(format!(
-                    "{from} must be a plain name, not a path or `{BASE}`"
-                )))
-            }
+            Some("") => Err(Mistake::Setup(format!("{from} is empty"))),
+            Some(name) if self.has_files && is_no_file(name) => Err(Mistake::Setup(format!(
+                "{from} must be a plain name, not a path or `{BASE}`"
+            ))),
             name => Ok(name.map(str::to_string)),
         }
     }
 
-    /// Reads `base.yaml` and the file of the environment, the stronger one last.
+    /// Reads `base.yaml` and the file of the environment, the stronger one last. Nothing for an app
+    /// without files.
     pub(crate) fn read_files(
         &self,
         environment: Option<&str>,
@@ -69,6 +89,9 @@ impl Loader {
         report: &mut Report,
     ) -> Files {
         let mut found = Files::default();
+        if !self.has_files {
+            return found;
+        }
         for name in [Some(BASE), environment].into_iter().flatten() {
             let path = self.config_dir.join(file_name(name));
             let file = match YamlFile::read(path.clone()) {

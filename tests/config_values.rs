@@ -4,7 +4,7 @@
 mod common;
 
 use common::{App, DB, DISK, FOLDER, env, files, only};
-use dayzero::config::{Loader, LogFormat, Mistake, StorageConfig};
+use dayzero::config::{Loader, Mistake, StorageConfig};
 use serde::Deserialize;
 
 /// Text that a type-guessing loader would change.
@@ -148,7 +148,7 @@ fn blank_variables_count_as_unset() {
         .unwrap();
         assert_eq!(config.server.port, 90, "falls through to the weaker name");
         assert_eq!(config.server.host, "file", "falls through to the file");
-        assert_eq!(config.log.format, LogFormat::Pretty);
+        assert_eq!(config.log.format, None);
         assert_eq!(config.log.gcp_project, None);
         assert_eq!(config.signing_secret, None, "absent, not an empty secret");
     }
@@ -513,12 +513,22 @@ fn a_wait_for_the_database_of_more_than_a_year_counts_as_a_year() {
 /// Zero is meaningful for these.
 #[test]
 fn zero_is_kept_where_it_works() {
-    let config: App = env([DB, ("PORT", "0"), ("MYAPP_DATABASE_IDLE_TIMEOUT_SECS", "0")])
-        .load()
-        .unwrap();
+    let config: App = env([
+        DB,
+        ("PORT", "0"),
+        ("MYAPP_DATABASE_IDLE_TIMEOUT_SECS", "0"),
+        ("MYAPP_DATABASE_QUERY_TIMEOUT_SECS", "0"),
+    ])
+    .load()
+    .unwrap();
+    let database = &config.database;
     assert_eq!(
-        (config.server.port, config.database.idle_timeout_secs),
-        (0, 0)
+        (
+            config.server.port,
+            database.idle_timeout_secs,
+            database.query_timeout_secs
+        ),
+        (0, 0, 0)
     );
 }
 

@@ -8,7 +8,7 @@ mod common;
 #[path = "support/database/mod.rs"]
 mod database;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::{Logs, run_check};
 use database::connections::{self, Orm};
@@ -91,9 +91,10 @@ impl Orm for Toasty {
         pool.connection().await.unwrap()
     }
 
-    async fn sleep(pool: &Db, secs: u32) {
+    async fn sleep(pool: &Db, secs: u32) -> dayzero::Result<()> {
         let query = ::toasty::sql::query(format!("SELECT 1 FROM pg_sleep({secs})"));
-        query.exec(&mut pool.clone()).await.unwrap();
+        query.exec(&mut pool.clone()).await?;
+        Ok(())
     }
 }
 
@@ -236,4 +237,47 @@ async fn a_silent_network_fails_the_health_check_and_does_not_keep_the_pool() {
 #[tokio::test]
 async fn a_cancelled_query_gives_its_connection_back() {
     connections::a_cancelled_query_gives_its_connection_back::<Toasty>(3).await;
+}
+
+#[tokio::test]
+async fn queries_in_a_silent_network_do_not_keep_a_pool_of_one() {
+    connections::queries_in_a_silent_network_do_not_keep_the_pool::<Toasty>(1).await;
+}
+
+#[tokio::test]
+async fn queries_in_a_silent_network_do_not_keep_a_pool_of_three() {
+    connections::queries_in_a_silent_network_do_not_keep_the_pool::<Toasty>(3).await;
+}
+
+#[tokio::test]
+async fn only_a_query_over_the_limit_is_ended_and_the_log_names_the_setting() {
+    let (logs, _guard) = Logs::capture();
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    for (limit, secs, is_ended) in [(2, 1, false), (2, 20, true), (0, 1, false)] {
+        let config = DatabaseConfig {
+            pool_size: 1,
+            query_timeout_secs: limit,
+            ..db.config.clone()
+        };
+        let pool = Toasty::open(&config).await.unwrap();
+        let started = Instant::now();
+        let status = Toasty::sleep(&pool, secs)
+            .await
+            .map_err(|error| error.status);
+        let case = format!("{secs} s with a limit of {limit}: {:?}", started.elapsed());
+        assert_eq!(status, if is_ended { Err(503) } else { Ok(()) }, "{case}");
+        assert!(started.elapsed() < Duration::from_secs(10), "{case}");
+        Toasty::ask(&pool).await.expect("the pool still works");
+    }
+    let logs = logs.text();
+    let failures = logs
+        .lines()
+        .filter(|line| line.contains("service call failed"));
+    let failures: Vec<_> = failures.collect();
+    assert!(
+        failures.len() == 1 && failures[0].contains("raise `query_timeout_secs`"),
+        "{failures:?}"
+    );
 }

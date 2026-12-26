@@ -41,6 +41,8 @@ impl Loader {
         let is_secret = !section && path.last().is_some_and(|key| is_secret_key(key));
         let mut hint = if names.is_empty() {
             "add it to the settings file".into()
+        } else if !self.has_files {
+            format!("set {}", names.join(" or "))
         } else if is_production && is_secret {
             format!(
                 "set {}; production allows no password or key in a settings file",
