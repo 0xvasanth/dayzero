@@ -100,7 +100,7 @@ Copy this folder to a place outside of dayzero, and change the copy.
 2. **dayzero in `Cargo.toml`.** `path` leads nowhere from your copy. Take dayzero from crates.io:
 
    ```toml
-   dayzero = { version = "0.0.3", features = ["axum", "postgres", "redis", "seaorm"] }
+   dayzero = { version = "0.0.4", features = ["axum", "postgres", "redis", "seaorm"] }
    ```
 
 3. **An area of your own.** Do what `notes` does: a table in `src/db/entities/`, a migration with

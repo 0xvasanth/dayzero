@@ -245,6 +245,7 @@ fn lost(text: String) -> Error {
     Error::connection_lost(io::Error::new(io::ErrorKind::TimedOut, text))
 }
 
+#[cfg(feature = "postgres")]
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
