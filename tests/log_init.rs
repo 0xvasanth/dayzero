@@ -11,20 +11,21 @@ const BEGIN: &str = "--begin--";
 const LEVEL: &str = "CHILD_LEVEL";
 const FORMAT: &str = "CHILD_FORMAT";
 
-/// Runs `init` with `level`, logs one line per level, and prints the result.
+/// Runs `init` with `level`, logs one line per level, and prints the result. Another text than
+/// `json` or `pretty` leaves the format empty.
 #[test]
 #[ignore = "the other tests run this in a child process"]
 fn child() {
     let Ok(level) = std::env::var(LEVEL) else {
         return;
     };
-    let json = std::env::var(FORMAT).is_ok_and(|format| format == "json");
+    let format = std::env::var(FORMAT).unwrap_or_default();
     let config = LogConfig {
         level,
-        format: if json {
-            LogFormat::Json
-        } else {
-            LogFormat::Pretty
+        format: match format.as_str() {
+            "json" => Some(LogFormat::Json),
+            "pretty" => Some(LogFormat::Pretty),
+            _ => None,
         },
         gcp_project: Some("demo-project".into()),
     };
@@ -91,12 +92,15 @@ fn pretty(level: &str, rust_log: Option<&str>) -> String {
     run(level, "pretty", rust_log.map(OsStr::new))
 }
 
-/// Colour codes would stand in the file or the log collector as they are.
+/// Colour codes would stand in the file or the log collector as they are. Without a format it is the
+/// same, because `init` does not know the environment.
 #[test]
 fn only_a_terminal_gets_colours() {
-    let output = pretty("info", None);
-    assert!(output.contains(" INFO log_init: at info"), "{output}");
-    assert!(!output.contains('\x1b'), "{output:?}");
+    for format in ["pretty", ""] {
+        let output = run("info", format, None);
+        assert!(output.contains(" INFO log_init: at info"), "{output}");
+        assert!(!output.contains('\x1b'), "{output:?}");
+    }
 }
 
 /// Checks which of the five levels were logged: the first `count`, loudest first.

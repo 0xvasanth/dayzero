@@ -73,7 +73,7 @@ pub(crate) fn holds_secret(value: &str) -> bool {
             // `my_app::token=debug` is a filter for logs.
             !value.is_empty() && !name.contains("::") && is_secret_key(name)
         })
-        || url_holds_secret(value)
+        || url_holds_secret(value.trim())
 }
 
 fn url_holds_secret(url: &str) -> bool {
@@ -146,6 +146,7 @@ mod tests {
             "postgres://notes:hunter2@localhost/notes",
             "redis://:hunter2@localhost",
             "https://token@example.com/x",
+            " https://token@example.com/x\n",
             "https://example.com/x?api_key=hunter2",
             "host=db user=notes password=hunter2",
             "x-team=core,x-api-key=hunter2",
@@ -159,6 +160,10 @@ mod tests {
             "redis://localhost:6379",
             "https://example.com/a?page=2",
             "http://localhost:3000, http://[::1]:5173",
+            // A block in YAML ends with a new line.
+            "postgres://notes@localhost/notes\n",
+            "See https://example.com/help for more.\n",
+            " https://example.com/help ",
             "https://a.example.com:8443 https://b.example.com\nhttps://c.example.com:8443",
             "https://a.example.com:8443|https://b.example.com",
             "info,my_app::token=debug",

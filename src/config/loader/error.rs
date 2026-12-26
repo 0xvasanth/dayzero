@@ -64,9 +64,10 @@ pub enum Mistake {
     /// The environment has no settings file, so its name may be misspelt.
     #[error(
         "the environment `{name}` needs a file {}; {}. Only `development` and `test` work \
-         without one",
+         without one{}",
         path.display(),
-        existing_files(existing)
+        existing_files(existing),
+        without_any(existing)
     )]
     NoEnvironmentFile {
         /// The name of the environment.
@@ -164,6 +165,17 @@ fn existing_files(names: &[String]) -> String {
         "there are no settings files".into()
     } else {
         format!("there are only {}", names.join(", "))
+    }
+}
+
+/// Where there are files, the name is most likely misspelt. Where there are none, the app may be
+/// one that has none.
+fn without_any(existing: &[String]) -> &'static str {
+    if existing.is_empty() {
+        ". An app without settings files says so with `App::without_settings_files`, or with \
+         `Loader::without_files`"
+    } else {
+        ""
     }
 }
 

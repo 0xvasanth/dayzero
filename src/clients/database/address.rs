@@ -38,9 +38,33 @@ const SPELLINGS: &[(&str, &str)] = &[
     ("ssl-root-cert", "sslrootcert"),
 ];
 
-/// It does not quote the name, which can be the rest of a password with an `&` in it.
-const UNKNOWN_PROTECTION: &str = "it asks for a protection that nothing here can give. For TLS, \
-     use `sslmode`, `sslrootcert`, `sslcert`, `sslkey` and `sslnegotiation`";
+/// What other tools and drivers call their parameters for TLS and for a safe sign-in. A message
+/// can name one of these, because the name comes from here and not from the address.
+const OF_OTHER_TOOLS: &[&str] = &[
+    "gssencmode",
+    "require_auth",
+    "requiressl",
+    "ssl",
+    "ssl_ca",
+    "ssl_cert",
+    "ssl_key",
+    "ssl_max_protocol_version",
+    "ssl_min_protocol_version",
+    "ssl_mode",
+    "sslaccept",
+    "sslcertmode",
+    "sslcompression",
+    "sslcrl",
+    "sslcrldir",
+    "sslfactory",
+    "sslhostnameverifier",
+    "sslidentity",
+    "sslinline",
+    "sslkeylogfile",
+    "sslpassword",
+    "sslsni",
+    "usessl",
+];
 
 const SSL_MODES: &[&str] = &[
     "disable",
@@ -78,6 +102,9 @@ impl Address {
     }
 
     fn parse(text: &str) -> Result<Self, String> {
+        // Exactly what `Url::parse` drops as well. Whatever else reads this address, such as the
+        // database of a test, has to find the same one in it.
+        let text = text.trim_matches(|c| c <= ' ');
         check_scheme(text)?;
         check_password(text)?;
         let mut url = Url::parse(text).map_err(|error| error.to_string())?;
@@ -161,7 +188,7 @@ fn keep_known_parameters(url: &mut Url) -> Result<(), String> {
         if PARAMETERS.contains(&name) || name.starts_with("options[") {
             known.push((name.to_owned(), value.clone()));
         } else if asks_for_protection(name, value) {
-            return Err(UNKNOWN_PROTECTION.to_owned());
+            return Err(unknown_protection(name));
         } else if !value.is_empty() {
             // A name without a value can be the rest of a password as well.
             unknown.push(name);
@@ -188,6 +215,19 @@ fn asks_for_protection(name: &str, value: &str) -> bool {
     name.contains("ssl")
         || name == "require_auth"
         || (name == "gssencmode" && value.eq_ignore_ascii_case("require"))
+}
+
+/// Any other name can be the rest of a password with an `&` in it, so it is not quoted.
+fn unknown_protection(name: &str) -> String {
+    let mut known = OF_OTHER_TOOLS.iter();
+    let which = match known.find(|known| known.eq_ignore_ascii_case(name)) {
+        Some(known) => format!("the parameter `{known}`"),
+        None => "this `ssl…` parameter".to_owned(),
+    };
+    format!(
+        "nothing here knows {which}. For TLS, use `sslmode`, `sslrootcert`, `sslcert`, `sslkey` \
+         and `sslnegotiation`"
+    )
 }
 
 /// Toasty refuses a password with a `%` or `@` of its own, and sqlx takes it as it is.
@@ -237,16 +277,41 @@ mod tests {
             ),
             (
                 "postgres://app@localhost/app?sslhunter2=true",
-                "`sslmode`, `sslrootcert`",
+                "nothing here knows this `ssl…` parameter. For TLS, use `sslmode`, `sslrootcert`",
+            ),
+            // The rest of a password that has an `&` in it.
+            (
+                "postgres://app@localhost/app?password=x&SSL-hunter2",
+                "nothing here knows this `ssl…` parameter",
+            ),
+            (
+                "postgres://app:hunter2@localhost/app?ssl=false",
+                "nothing here knows the parameter `ssl`. For TLS, use `sslmode`, `sslrootcert`",
+            ),
+            (
+                "postgres://app:hunter2@localhost/app?sslmode=require&sslAccept=hunter2",
+                "the parameter `sslaccept`",
             ),
             (
                 "postgres://app:hunter2@localhost/app?require_auth=scram-sha-256",
-                "a protection that nothing here can give",
+                "the parameter `require_auth`",
             ),
             (
                 "postgres://app:hunter2@localhost/app?gssencmode=require",
-                "a protection that nothing here can give",
+                "the parameter `gssencmode`",
             ),
+            (
+                "  app:hunter2@localhost/app\n",
+                "must start with postgres://",
+            ),
+            (" mysql://app:hunter2@localhost/app", "`mysql` is not"),
+            // `Url::parse` keeps this blank. A test would find no address to replace, and run on
+            // the real database.
+            (
+                "\u{a0}postgres://app:hunter2@localhost/app",
+                "must start with postgres://",
+            ),
+            (" postgres://app:x/hunter2@localhost/app", "%2F"),
         ];
         for (url, expected) in cases {
             let error = Address::check(&DatabaseConfig::new(url)).err().unwrap();
@@ -272,6 +337,18 @@ mod tests {
                 format!("postgres://app:{passed_on}@db:6000/app")
             );
             assert_eq!(address.server, "db:6000");
+        }
+    }
+
+    /// A file with the address in it often ends with a new line.
+    #[test]
+    fn blanks_around_an_address_do_not_count() {
+        for text in [
+            " postgres://db/app?sslmode=require",
+            "\r\n\tpostgres://db/app?sslmode=require\r\n",
+        ] {
+            let address = Address::check(&DatabaseConfig::new(text)).unwrap();
+            assert_eq!(address.url, "postgres://db/app?sslmode=require", "{text:?}");
         }
     }
 

@@ -1,5 +1,6 @@
 //! What somebody asks for and does not get, in the words of the start check.
 
+use crate::config::Environment;
 use crate::server::routes::argument::{Need, Needs, StandIn};
 
 /// The sections that `Clients::connect` leaves to the app.
@@ -66,6 +67,12 @@ fn remedy(section: &str, is_built_in: bool) -> String {
 
 pub(crate) fn refused_in_production(stand_in: String) -> String {
     format!("{stand_in}. Production does not accept that")
+}
+
+/// Why the rules of production apply, for somebody who misspelt the name.
+pub(crate) fn has_the_rules_of_production(environment: &Environment) -> String {
+    let name = environment.name();
+    format!("The environment is `{name}`: only `development` and `test` have other rules")
 }
 
 /// Where a client is missing that `Clients::connect` never opens, the settings may be right.

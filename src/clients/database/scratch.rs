@@ -153,6 +153,7 @@ mod tests {
                 "postgres://u:p%40@db:5432/test_1",
             ),
             ("postgres://db", "postgres://db/test_1"),
+            (" postgres://db/notes\n", "postgres://db/test_1"),
             (
                 "postgres://db/notes?sslmode=require&dbname=other",
                 "postgres://db/test_1?sslmode=require",
@@ -170,6 +171,7 @@ mod tests {
             "postgres://ann:x@db/notes",
             "postgres://reports@db:5432/notes?sslmode=require",
             "postgres://db/other?dbname=notes",
+            " postgres://db/notes\n",
         ];
         for address in same {
             assert_eq!(place(address), place("postgres://db/notes"), "{address}");

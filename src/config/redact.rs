@@ -23,7 +23,7 @@ const SCHEMES: [&str; 6] = ["apikey", "basic", "bearer", "dpop", "negotiate", "n
 /// What follows a scheme in a sentence, as in `authorization: bearer token missing`.
 const NOT_CREDENTIALS: [&str; 5] = ["auth", "authentication", "credentials", "header", "token"];
 
-/// A connection URL with its credentials removed, for logs and `Debug`.
+/// A connection URL without its credentials and the blanks around it, for logs and `Debug`.
 ///
 /// `postgres://user:secret@host/db` becomes `postgres://user:***@host/db`.
 /// Everything up to the last `@` counts as credentials, so an unescaped `@`, `:`
@@ -38,15 +38,14 @@ const NOT_CREDENTIALS: [&str; 5] = ["auth", "authentication", "credentials", "he
 ///   since it cannot be told which part is the host;
 /// - text that is not a URL is hidden entirely if it holds an `@` or `=`.
 pub fn redact_url(url: &str) -> String {
+    let url = url.trim();
     let parts = url
         .split_once("://")
         .filter(|(scheme, _)| !scheme.is_empty() && scheme.chars().all(is_part_of_scheme));
     let Some((scheme, rest)) = parts else {
-        let suspicious = url.contains(['@', '=']);
-        return if suspicious {
-            HIDDEN.into()
-        } else {
-            url.into()
+        return match url.contains(['@', '=']) {
+            true => HIDDEN.into(),
+            false => url.into(),
         };
     };
     match rest.rsplit_once('@') {

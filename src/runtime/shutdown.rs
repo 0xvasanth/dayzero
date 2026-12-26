@@ -92,7 +92,7 @@ impl Shutdown {
     }
 
     /// Wait until shutdown begins. Returns at once if it already has.
-    pub fn triggered(&self) -> impl Future<Output = ()> + Send + 'static {
+    pub fn triggered(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
         // Holding the state keeps the channel open, so the wait can only end by a trigger.
         let inner = Arc::clone(&self.inner);
         async move {
@@ -229,8 +229,9 @@ async fn run_hooks(mut hooks: Vec<Hook>, limit: Duration) {
 
 #[cfg(test)]
 mod tests {
-    use std::future::pending;
+    use std::{future::pending, pin::pin};
 
+    use futures::{Stream, StreamExt, stream};
     use tokio::time::{Instant, sleep, timeout};
 
     use super::*;
@@ -261,6 +262,20 @@ mod tests {
         timeout(Duration::from_secs(1), shutdown.triggered())
             .await
             .expect("late subscriber");
+    }
+
+    /// Compiles only while the future does not borrow the handle, which ends with the function.
+    fn ticks(shutdown: Shutdown) -> impl Stream<Item = ()> + Send + 'static {
+        stream::repeat(()).take_until(shutdown.triggered())
+    }
+
+    #[tokio::test]
+    async fn a_stream_that_a_function_returns_ends_at_the_trigger() {
+        let shutdown = shutdown();
+        let mut ticks = pin!(ticks(shutdown.clone()));
+        assert_eq!(ticks.next().await, Some(()));
+        shutdown.trigger();
+        assert_eq!(ticks.next().await, None);
     }
 
     #[tokio::test(start_paused = true)]

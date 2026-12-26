@@ -117,4 +117,5 @@ Copy this folder to a place outside of dayzero, and change the copy.
 5. **Production.** It refuses files on disk, so `config/production.yaml` chooses S3. Create a bucket,
    and write its name and its region into that file. Add the feature `s3` to `Cargo.toml`. On the
    server, set `NOTES_ENV=production` and the other variables in `.env.example`: a build with
-   `--release` does not read `.env`. The command `check` says what is still missing.
+   `--release` does not read `.env`. The command `check` says what is still missing. In
+   production the logs are JSON, for a log collector.

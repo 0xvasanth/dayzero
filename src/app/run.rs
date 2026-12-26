@@ -62,7 +62,7 @@ impl App {
         let observed = observability::start(&config, &shutdown);
         let observed = observed.map_err(|error| self.refuse(&error.message));
         observed.inspect_err(|error| log_refusal(&config.log, error))?;
-        let writes_json = config.log.format == LogFormat::Json;
+        let writes_json = config.log.format == Some(LogFormat::Json);
         let mut result = self.carry_out(command, config, &shutdown).await;
         if let Err(error) = &mut result {
             error.log_context();

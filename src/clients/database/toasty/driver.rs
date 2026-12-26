@@ -2,8 +2,9 @@
 //!
 //! - It opens each connection only when it is needed, because Toasty's pool cannot be built
 //!   while the database is away.
-//! - It finds a connection that went silent. Toasty waits for an answer without a limit, even
-//!   after the caller gave up, and would hand out that connection again and again.
+//! - It gives up a connection that went silent, so that the pool replaces it. Toasty waits for an
+//!   answer without a limit, even after the caller gave up, and would hand out that connection
+//!   again and again. So every query has a limit, and a connection that was quiet is asked first.
 //! - It undoes a savepoint only once, see `LazyConnection::savepoints`.
 //! - Its `Debug` and `url` leave out the password.
 
@@ -25,7 +26,7 @@ use tokio::time::{Instant, timeout};
 use crate::clients::database::DatabaseError;
 use crate::clients::database::address::Address;
 use crate::clients::database::meaning::Meaning;
-use crate::clients::database::ready::first_connection;
+use crate::clients::database::ready::{first_connection, limit};
 use crate::config::DatabaseConfig;
 
 /// How long the database may take for something that is no work, such as opening a transaction.
@@ -40,7 +41,9 @@ pub(super) struct LazyDriver {
     inner: Arc<Connect>,
     /// Host and port, for messages.
     server: String,
-    limit: Duration,
+    connect_limit: Duration,
+    /// `Duration::MAX` for none.
+    query_limit: Duration,
 }
 
 impl LazyDriver {
@@ -58,7 +61,8 @@ impl LazyDriver {
         Ok(Self {
             inner: Arc::new(inner),
             server: address.server,
-            limit: config.connect_timeout(),
+            connect_limit: config.connect_timeout(),
+            query_limit: limit(config.query_timeout_secs).unwrap_or(Duration::MAX),
         })
     }
 
@@ -79,8 +83,16 @@ impl LazyDriver {
     }
 
     fn no_answer(&self) -> Error {
-        let text = format!("no answer from {}", self.server);
-        Error::connection_lost(io::Error::new(io::ErrorKind::TimedOut, text))
+        lost(format!("no answer from {}", self.server))
+    }
+
+    /// The network may be silent, or the query slow. Nobody can tell from here.
+    fn no_answer_within(&self, limit: Duration) -> Error {
+        lost(format!(
+            "no answer from {} within {limit:?}: if a query needs that long, raise \
+             `query_timeout_secs`",
+            self.server
+        ))
     }
 }
 
@@ -124,7 +136,7 @@ struct LazyConnection {
     context: ConnectContext,
     opened: Option<Box<dyn Connection>>,
     last_answer: Instant,
-    /// It stopped answering. It is never opened again, because it may have been in a
+    /// It did not answer in time. It is never used or opened again, because it may have been in a
     /// transaction. The pool replaces it.
     is_silent: bool,
     /// The savepoints that can still be undone. Toasty also undoes one that Postgres refused or
@@ -135,11 +147,14 @@ struct LazyConnection {
 
 impl LazyConnection {
     async fn open(&mut self) -> Result<&mut Box<dyn Connection>> {
+        if self.is_silent {
+            return Err(self.driver.no_answer());
+        }
         match &mut self.opened {
             Some(connection) => Ok(connection),
             none => {
                 let connect = self.driver.inner.connect(&self.context);
-                let connection = timeout(self.driver.limit, connect)
+                let connection = timeout(self.driver.connect_limit, connect)
                     .await
                     .map_err(|_| self.driver.no_answer())??;
                 Ok(none.insert(connection))
@@ -151,22 +166,23 @@ impl LazyConnection {
         if self.opened.is_some() && self.last_answer.elapsed() > QUIET {
             self.ping().await?;
         }
-        // A query can take as long as it needs, so only the start of a transaction has a limit.
-        let is_quick = matches!(
+        let is_start = matches!(
             &operation,
             Operation::Transaction(Transaction::Start { .. })
         );
-        let work = self.open().await?.exec(schema, operation);
-        let result = if is_quick {
-            match timeout(ANSWER_LIMIT, work).await {
-                Ok(result) => result,
-                Err(_) => {
-                    self.is_silent = true;
-                    return Err(self.driver.no_answer());
-                }
-            }
+        let limit = if is_start {
+            ANSWER_LIMIT
         } else {
-            work.await
+            self.driver.query_limit
+        };
+        let work = self.open().await?.exec(schema, operation);
+        let Ok(result) = timeout(limit, work).await else {
+            self.is_silent = true;
+            return Err(if is_start {
+                self.driver.no_answer()
+            } else {
+                self.driver.no_answer_within(limit)
+            });
         };
         self.last_answer = Instant::now();
         result
@@ -222,5 +238,121 @@ impl Connection for LazyConnection {
             .await?
             .apply_migration(id, name, migration)
             .await
+    }
+}
+
+fn lost(text: String) -> Error {
+    Error::connection_lost(io::Error::new(io::ErrorKind::TimedOut, text))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    use toasty_core::schema::{Builder, app};
+    use tokio::time::sleep;
+
+    use super::*;
+
+    const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+    /// Takes this long for everything, and counts what it was asked.
+    #[derive(Debug)]
+    struct Slow(Duration, Arc<AtomicUsize>);
+
+    #[async_trait]
+    impl Connection for Slow {
+        async fn exec(&mut self, _: &Arc<Schema>, _: Operation) -> Result<ExecResponse> {
+            self.1.fetch_add(1, Relaxed);
+            sleep(self.0).await;
+            Ok(ExecResponse::count(0))
+        }
+
+        async fn push_schema(&mut self, _: &Schema) -> Result<()> {
+            unimplemented!()
+        }
+
+        async fn applied_migrations(&mut self) -> Result<Vec<AppliedMigration>> {
+            unimplemented!()
+        }
+
+        async fn apply_migration(&mut self, _: u64, _: &str, _: &Migration) -> Result<()> {
+            unimplemented!()
+        }
+    }
+
+    /// An open connection with this `query_timeout_secs`, and how often the database was asked.
+    async fn slow(limit: u64, takes: Duration) -> (LazyConnection, Arc<AtomicUsize>) {
+        let config = DatabaseConfig {
+            query_timeout_secs: limit,
+            ..DatabaseConfig::new("postgres://app:hunter2@db/notes")
+        };
+        let asked = Arc::default();
+        let connection = LazyConnection {
+            driver: LazyDriver::new(&config).await.unwrap(),
+            context: ConnectContext::default(),
+            opened: Some(Box::new(Slow(takes, Arc::clone(&asked)))),
+            last_answer: Instant::now(),
+            is_silent: false,
+            savepoints: HashSet::new(),
+        };
+        (connection, asked)
+    }
+
+    /// The text of the error, if there is one, and how long it took.
+    async fn exec(
+        connection: &mut LazyConnection,
+        operation: Transaction,
+    ) -> (Option<String>, Duration) {
+        let schema = Builder::new().build(app::Schema::default(), &Capability::POSTGRESQL);
+        let schema = Arc::new(schema.unwrap());
+        let started = Instant::now();
+        let done = connection.exec(&schema, operation.into()).await;
+        (done.err().map(|error| error.to_string()), started.elapsed())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_query_may_take_as_long_as_its_limit() {
+        let secs = Duration::from_secs;
+        for (limit, takes) in [(60, secs(59)), (0, DAY), (u64::MAX, DAY)] {
+            let (mut connection, _) = slow(limit, takes).await;
+            let done = exec(&mut connection, Transaction::Commit).await;
+            assert_eq!(done, (None, takes), "limit {limit}");
+            assert!(connection.is_valid());
+        }
+
+        let (mut connection, _) = slow(60, secs(61)).await;
+        let text = "connection lost: no answer from db:5432 within 60s: if a query needs that \
+                    long, raise `query_timeout_secs`";
+        let ended = exec(&mut connection, Transaction::Commit).await;
+        assert_eq!(ended, (Some(text.to_owned()), secs(60)));
+        assert!(!connection.is_valid(), "the pool keeps it");
+    }
+
+    /// Toasty undoes a call of several steps itself when one of them fails, so before the pool can
+    /// replace the connection.
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_that_went_silent_is_never_asked_again() {
+        let (mut connection, asked) = slow(60, DAY).await;
+        assert!(exec(&mut connection, Transaction::Commit).await.0.is_some());
+
+        let started = Instant::now();
+        let (error, _) = exec(&mut connection, Transaction::Rollback).await;
+        assert!(error.is_some() && connection.ping().await.is_err());
+        assert_eq!(
+            (started.elapsed(), asked.load(Relaxed)),
+            (Duration::ZERO, 1)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_transaction_starts_within_a_few_seconds_whatever_the_limit_of_a_query() {
+        for limit in [0, 1, 60] {
+            let (mut connection, _) = slow(limit, DAY).await;
+            let (error, took) = exec(&mut connection, Transaction::start()).await;
+            let text = "connection lost: no answer from db:5432";
+            assert_eq!((error.as_deref(), took), (Some(text), ANSWER_LIMIT));
+            assert!(!connection.is_valid());
+        }
     }
 }

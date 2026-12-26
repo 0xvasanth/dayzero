@@ -5,8 +5,10 @@ use std::time::{Duration, Instant};
 use dayzero::config::DatabaseConfig;
 use dayzero::database::DatabaseError;
 use dayzero::runtime::HealthCheck;
+use futures::future::join_all;
+use tokio::time::{sleep, timeout};
 
-use super::{Eavesdropper, Login, TestDb, soon};
+use super::{Eavesdropper, Login, TestDb, count, soon};
 use crate::common::{Logs, Proxy, black_hole, run_check};
 
 /// What these tests do with an ORM.
@@ -23,7 +25,7 @@ pub trait Orm {
     async fn backend(pool: &Self::Pool) -> String;
     async fn hold(pool: &Self::Pool) -> Self::Held;
     /// A query that takes this long.
-    async fn sleep(pool: &Self::Pool, secs: u32);
+    async fn sleep(pool: &Self::Pool, secs: u32) -> dayzero::Result<()>;
 }
 
 pub async fn a_used_up_pool_is_temporarily_unavailable<O: Orm>() {
@@ -57,6 +59,7 @@ pub async fn times_that_are_too_long_for_the_clock_mean_no_limit<O: Orm>() {
     };
     let config = DatabaseConfig {
         connect_timeout_secs: u64::MAX,
+        query_timeout_secs: u64::MAX,
         idle_timeout_secs: u64::MAX,
         max_lifetime_secs: u64::MAX,
         ..db.config.clone()
@@ -95,8 +98,12 @@ pub async fn a_password_with_special_characters_works<O: Orm>() {
     let login = Login::create(&db).await;
     let opened = O::open(&DatabaseConfig::new(&login.url)).await;
     let answer = O::ask(&opened.unwrap()).await;
+    // As a file or a shell can hand it over.
+    let with_blanks = DatabaseConfig::new(format!(" {}\n", login.url));
+    let opened = O::open(&with_blanks).await;
     login.remove().await;
     answer.unwrap();
+    opened.expect("blanks around an address do not count");
 }
 
 /// Whatever the spelling, and also when the ORM does not know the parameter.
@@ -251,4 +258,52 @@ pub async fn a_cancelled_query_gives_its_connection_back<O: Orm>(secs: u32) {
     let slow = tokio::time::timeout(Duration::from_millis(300), O::sleep(&pool, secs));
     assert!(slow.await.is_err());
     soon(O::ask(&pool)).await.unwrap();
+}
+
+/// The network goes silent while each connection of the pool runs a query, and works again soon
+/// after, but only for new connections.
+pub async fn queries_in_a_silent_network_do_not_keep_the_pool<O: Orm>(pool_size: u32) {
+    /// How many queries wait in `pg_sleep`.
+    const RUNNING: &str = "SELECT count(*) FROM pg_stat_activity WHERE state = 'active' \
+         AND datname = current_database() AND query LIKE 'SELECT 1 FROM pg_sleep%'";
+    /// Without a limit, Toasty finds such a connection only by chance, after 15 seconds at least.
+    const LIMIT: Duration = Duration::from_secs(12);
+
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let (proxy, mut config) = db.through_proxy().await;
+    (config.pool_size, config.query_timeout_secs) = (pool_size, 2);
+    let pool = O::open(&config).await.unwrap();
+    let observer = db.client().await;
+    let silence = async {
+        while count(&observer, RUNNING).await < pool_size.into() {
+            sleep(Duration::from_millis(20)).await;
+        }
+        proxy.set_silent(true);
+        sleep(Duration::from_millis(500)).await;
+    };
+    tokio::select! {
+        ended = join_all((0..pool_size).map(|_| O::sleep(&pool, 10))) => {
+            panic!("the network is not silent: {ended:?}")
+        }
+        () = soon(silence) => {}
+    }
+    proxy.set_silent(false);
+
+    // The app has steady traffic, so the pool never finds a connection that nobody waits for.
+    let started = Instant::now();
+    loop {
+        let asked = (0..pool_size).map(|_| timeout(Duration::from_secs(3), O::ask(&pool)));
+        let answers = join_all(asked).await;
+        if answers.iter().all(|answer| matches!(answer, Ok(Ok(())))) {
+            return;
+        }
+        assert!(
+            started.elapsed() < LIMIT,
+            "still stuck after {:?}: {answers:?}",
+            started.elapsed()
+        );
+        sleep(Duration::from_millis(200)).await;
+    }
 }

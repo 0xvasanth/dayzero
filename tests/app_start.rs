@@ -342,6 +342,31 @@ async fn missing_files_with_settings_are_named_because_that_explains_the_rest() 
     in_folder(folder.path()).start().await.unwrap();
 }
 
+/// A test reads what the program reads: no settings file, and the one with variables.
+#[tokio::test]
+async fn an_app_without_settings_files_has_none_in_a_test_either() {
+    let place = tempfile::tempdir().unwrap();
+    let config = place.path().join("config");
+    std::fs::create_dir(&config).unwrap();
+    std::fs::write(config.join("base.yaml"), "limits: {max_notes: 1}").unwrap();
+    let app = || {
+        let routes = Routes::new("/limit").get("/", limit, Access::Public);
+        let app = app(routes).without_settings_files();
+        TestApp::new(app.settings::<Limits>("limits")).config_dir(&config)
+    };
+    let missing = "missing setting `limits.max_notes`: set NOTES_LIMITS_MAX_NOTES";
+    assert_eq!(error_of(app()).await, missing);
+
+    std::fs::write(place.path().join(".env"), "NOTES_LIMITS_MAX_NOTES=2").unwrap();
+    // Only a debug build reads it.
+    if cfg!(debug_assertions) {
+        let started = app().start().await.unwrap();
+        assert_eq!(started.get("/limit").await.text(), "2");
+    } else {
+        assert_eq!(error_of(app()).await, missing);
+    }
+}
+
 /// The variables of the developer's machine must not turn a test into something else.
 #[tokio::test]
 async fn a_test_counts_more_than_the_file_with_variables_beside_its_settings() {

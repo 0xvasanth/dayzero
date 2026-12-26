@@ -78,6 +78,12 @@ fn app(name: &str) -> App {
             .jobs(Jobs::new().on(GREET, greet))
             .provide(async || Err::<u8, _>(Error::start("the price list is empty"))),
         "allows a variable" => app.server(Axum).ignore_variable("NOTES_BUILD_*"),
+        "has no settings files" => app.server(Axum).without_settings_files(),
+        "has jobs and no settings files" => app
+            .without_settings_files()
+            .jobs(Jobs::new().on(GREET, greet)),
+        // The name `server` belongs to dayzero.
+        "takes our section" => app.settings::<String>("server"),
         "has a longer name" => App::new("my-notes").jobs(Jobs::new().on(GREET, greet)),
         "has no licence" => app.on_start(async || {
             Err(Error::start("no licence").with_debug_context("the server said 402"))
@@ -863,6 +869,155 @@ async fn with_json_logs_every_line_is_json_also_the_reason_not_to_start() {
     assert_contains(&ended.out, &["the app stops", "jobs.tries"]);
     let ended = both("pretty").run(&[]).await;
     assert_eq!((ended.code, ended.out.as_str()), (Some(1), ""));
+}
+
+/// A log collector wants JSON, and a person does not. Nobody should have to remember that.
+#[tokio::test]
+async fn without_a_format_the_logs_are_json_in_production_and_readable_in_development() {
+    let is_json = |line: &str| serde_json::from_str::<Value>(line).is_ok();
+    // The environment, `log.format` in its file, the variable, and whether the lines are JSON.
+    for (environment, file, variable, json) in [
+        ("production", "", "", true),
+        ("staging", "", "", true),
+        ("", "", "", true),
+        ("development", "", "", false),
+        ("test", "", "", false),
+        ("production", "log: {format: pretty}", "", false),
+        ("production", "", "pretty", false),
+        ("development", "log: {format: json}", "", true),
+        ("development", "", "json", true),
+    ] {
+        let setup = Setup::new("allows a variable")
+            .file(&format!("{environment}.yaml"), file)
+            .var("NOTES_ENV", environment)
+            .var("NOTES_LOG_FORMAT", variable)
+            .var("NOTES_SERVER_DRAIN_SECS", 0);
+        let case = format!("`{environment}` `{file}` `{variable}`");
+        let mut program = setup.start(&[]);
+        program.address().await;
+        let ended = program.stopped().await;
+        assert_eq!((ended.code, ended.err.as_str()), (Some(0), ""), "{case}");
+        assert!(ended.out.lines().count() > 1, "{case}: {}", ended.out);
+        for line in ended.out.lines() {
+            assert_eq!(is_json(line), json, "{case}: {line}");
+        }
+    }
+}
+
+/// The collector has to understand this line as well, whatever went wrong before the logs ran.
+#[tokio::test]
+async fn without_a_format_the_reason_not_to_start_is_json_in_production() {
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port().to_string();
+    let usual = "allows a variable";
+    for (app, file, (name, value), expected) in [
+        // Found once the logs run, when they start, and in the settings.
+        (usual, "", ("NOTES_SERVER_PORT", &*port), "`server.port`"),
+        (usual, "", ("NOTES_LOG_LEVEL", "loud"), "log.level"),
+        (usual, "", ("NOTES_JOBS_TRIES", "many"), "jobs.tries"),
+        // Here nothing says what the format is, or only half of it can be read.
+        (usual, "", ("NOTES_LOG_FORMAT", "xml"), "log.format"),
+        (usual, "log: loud", ("", ""), "`log`"),
+        (usual, "log: {", ("", ""), "production.yaml"),
+        (usual, "", ("NOTES_ENV", "prodcution"), "prodcution.yaml"),
+        ("takes our section", "", ("", ""), "`server` belongs"),
+    ] {
+        let setup = |environment: &str| {
+            let setup = Setup::new(app).file(&format!("{environment}.yaml"), file);
+            let setup = setup.var("NOTES_ENV", environment);
+            match name {
+                "" => setup,
+                name => setup.var(name, value),
+            }
+        };
+        let ended = setup("production").run(&[]).await;
+        assert_eq!(ended.code, Some(1), "{ended:?}");
+        let errors = ended.out.lines().filter(|line| line.contains("ERROR"));
+        let [line] = errors.collect::<Vec<_>>()[..] else {
+            panic!("not one line with the error: {ended:?}");
+        };
+        let line = serde_json::from_str::<Value>(line).unwrap();
+        assert_contains(&line.to_string(), &["the app stops", expected]);
+        // `main` still prints it for a person.
+        assert!(ended.err.starts_with("Error: "), "{ended:?}");
+        assert_contains(&ended.err, &[expected]);
+
+        // On a developer's machine, and for somebody who asks for it, that is all.
+        if name == "NOTES_ENV" {
+            continue;
+        }
+        let ended = setup("development").run(&[]).await;
+        assert!(!ended.out.contains("the app stops"), "{ended:?}");
+        if name != "NOTES_LOG_FORMAT" && file.is_empty() {
+            let pretty = setup("production").var("NOTES_LOG_FORMAT", "pretty");
+            let ended = pretty.run(&[]).await;
+            assert_eq!(ended.code, Some(1), "{ended:?}");
+            assert!(!ended.out.contains("the app stops"), "{ended:?}");
+        }
+    }
+}
+
+/// Many deployments set the variable, because other programs read it too.
+#[tokio::test]
+async fn an_app_without_settings_files_starts_in_every_environment() {
+    for environment in ["production", "staging", "prodcution", "", "development"] {
+        let setup = Setup::new("has no settings files")
+            // It would stop the start if it was read.
+            .file("base.yaml", "server: {")
+            .var("NOTES_ENV", environment)
+            .var("NOTES_SERVER_DRAIN_SECS", 0);
+        let mut program = setup.start(&[]);
+        program.address().await;
+        let ended = program.stopped().await;
+        assert_eq!((ended.code, ended.err.as_str()), (Some(0), ""));
+        let ended = setup.run(&["check"]).await;
+        assert_eq!(ended.code, Some(0), "{ended:?}");
+    }
+
+    // Any other app may have a misspelt name there, and learns how to say that it has not.
+    let ended = Setup::new("allows a variable")
+        .var("NOTES_ENV", "prodcution")
+        .run(&[])
+        .await;
+    assert_eq!(ended.code, Some(1));
+    let expected = [
+        "the environment `prodcution` needs a file config/prodcution.yaml",
+        "`App::without_settings_files`",
+    ];
+    assert_contains(&ended.err, &expected);
+}
+
+/// The rules of production still count, and nobody is sent to a file that the app never reads.
+#[tokio::test]
+async fn an_app_without_settings_files_is_refused_without_a_word_about_files() {
+    let app = "has jobs and no settings files";
+    for environment in ["production", "prodcution", "developement", ""] {
+        let setup = Setup::new(app).var("NOTES_ENV", environment);
+        let missing = setup.run(&[]).await;
+        assert_contains(&missing.err, &["no section `queue`"]);
+        let incomplete = Setup::new(app).var("NOTES_ENV", environment);
+        let incomplete = incomplete.var("NOTES_STORAGE_PROVIDER", "s3");
+        let incomplete = incomplete.run(&[]).await;
+        let hint = "missing setting `storage.bucket`: set NOTES_STORAGE_BUCKET\n";
+        assert_contains(&incomplete.err, &[hint]);
+        let in_memory = setup.var("NOTES_QUEUE_PROVIDER", "memory").run(&[]).await;
+        assert_contains(&in_memory.err, &["`queue` chooses a queue in memory"]);
+        // Only this mistake would be none in development.
+        for (ended, is_a_rule) in [(missing, false), (incomplete, false), (in_memory, true)] {
+            assert_eq!(ended.code, Some(1));
+            let named = format!(
+                "The environment is `{environment}`: only `development` and `test` have other rules"
+            );
+            let is_named = is_a_rule && !["production", ""].contains(&environment);
+            assert_eq!(ended.err.contains(&named), is_named, "{}", ended.err);
+            for word in ["yaml", "folder", "settings file"] {
+                assert!(!ended.err.contains(word), "{word}: {}", ended.err);
+            }
+            let unnamed = "No environment was named, so the rules of production apply. On your own \
+                           machine, set NOTES_ENV=development. The file `.env` ";
+            assert_eq!(ended.err.contains(unnamed), environment.is_empty());
+        }
+    }
 }
 
 /// Such as the number of the build, which many build servers hand over.
