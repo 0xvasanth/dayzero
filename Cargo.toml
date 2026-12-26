@@ -1,6 +1,6 @@
 [package]
 name = "dayzero"
-version = "0.0.3"
+version = "0.0.4"
 description = "The foundation of a Rust backend: write routes, jobs and database models, and it brings the rest. Every service is a feature."
 edition = "2024"
 rust-version = "1.95"

@@ -17,7 +17,7 @@ the code below calls the library `notes`. No feature is on by default.
 
 ```toml
 [dependencies]
-dayzero = { version = "0.0.3", features = ["axum", "seaorm", "postgres"] }
+dayzero = { version = "0.0.4", features = ["axum", "seaorm", "postgres"] }
 serde = { version = "1", features = ["derive"] }
 ```
 
