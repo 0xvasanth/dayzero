@@ -1,0 +1,113 @@
+examples/starter/README.md
+  s_7dbd0ff5c4a291::t_d01aabd6ba7ff3 120-121
+src/app/run.rs
+  s_7dbd0ff5c4a291::t_d01aabd6ba7ff3 65
+src/app/stand_ins.rs
+  s_7dbd0ff5c4a291::t_395dd991c101c7 25
+  s_7dbd0ff5c4a291::t_da54c02d484a9b 7-8,26-28,30
+src/config/mod.rs
+  s_7dbd0ff5c4a291::t_d01aabd6ba7ff3 23-24
+src/clients/database/transaction.rs
+  s_7dbd0ff5c4a291::t_da54c02d484a9b 12-14
+tests/app_run.rs
+  s_7dbd0ff5c4a291::t_850e6ec85860a0 994,1005-1006,1008-1010,1012
+  s_7dbd0ff5c4a291::t_da54c02d484a9b 1011
+  s_7dbd0ff5c4a291::t_d01aabd6ba7ff3 81-86,874-993,995-1004,1007,1013-1021
+  s_7dbd0ff5c4a291::t_42c50b736456eb 1022
+src/config/loader/error.rs
+  s_7dbd0ff5c4a291::t_d01aabd6ba7ff3 67,69-70,171-178
+  s_7dbd0ff5c4a291::t_77944ec016ea3a 179-181
+tests/toasty_transactions.rs
+  s_7dbd0ff5c4a291::t_d01aabd6ba7ff3 13,16-17,142-186
+  s_7dbd0ff5c4a291::t_6254d8192e5166 187-188
+tests/config_redaction.rs
+  s_7dbd0ff5c4a291::t_d01aabd6ba7ff3 85-90
+tests/log_init.rs
+  s_7dbd0ff5c4a291::t_d01aabd6ba7ff3 14-15,22,25-28,95-96,99-103
+src/observability/log/init.rs
+  s_7dbd0ff5c4a291::t_d01aabd6ba7ff3 43-46,92
+tests/toasty_connect.rs
+  s_7dbd0ff5c4a291::t_d01aabd6ba7ff3 11,94,96-97,241-283
+src/config/loader/options.rs
+  s_7dbd0ff5c4a291::t_d01aabd6ba7ff3 57-60,100-101,117,132
+tests/config_values.rs
+  s_7dbd0ff5c4a291::t_d01aabd6ba7ff3 7,151,516-524,526-531
+src/clients/database/scratch.rs
+  s_7dbd0ff5c4a291::t_d01aabd6ba7ff3 156,174
+src/clients/database/mod.rs
+  s_7dbd0ff5c4a291::t_d01aabd6ba7ff3 20
+src/config/loader/files.rs
+  s_7dbd0ff5c4a291::t_d01aabd6ba7ff3 38-56,71,73-76,81-82,92-94
+src/testing/app.rs
+  s_7dbd0ff5c4a291::t_d01aabd6ba7ff3 24
+src/server/routes/mod.rs
+  s_7dbd0ff5c4a291::t_da54c02d484a9b 64-65
+src/app/settings.rs
+  s_7dbd0ff5c4a291::t_d01aabd6ba7ff3 12-25,51-53,76-79,81-82,89,93-94,96
+tests/config_order.rs
+  s_7dbd0ff5c4a291::t_d01aabd6ba7ff3 23,63,209
+src/config/database.rs
+  s_7dbd0ff5c4a291::t_da54c02d484a9b 51-59
+  s_7dbd0ff5c4a291::t_d01aabd6ba7ff3 46-50,60-61,98,130-132,150,161,174,200-204
+  s_7dbd0ff5c4a291::t_27062550545539 205-206
+src/server/routes/missing.rs
+  s_7dbd0ff5c4a291::t_da54c02d484a9b 3,72-75
+  s_7dbd0ff5c4a291::t_6ebab88b1517ff 76-77
+tests/config_app.rs
+  s_7dbd0ff5c4a291::t_d01aabd6ba7ff3 10,76-182,534-535,537,544-545,551,561-576
+  s_7dbd0ff5c4a291::t_2d9fdf063764db 577
+tests/middleware_traces.rs
+  s_7dbd0ff5c4a291::t_d01aabd6ba7ff3 100
+src/config/loader/hint.rs
+  s_7dbd0ff5c4a291::t_d01aabd6ba7ff3 44-45
+README.md
+  s_7dbd0ff5c4a291::t_d01aabd6ba7ff3 37-39,139-140
+src/clients/database/toasty/connect.rs
+  s_7dbd0ff5c4a291::t_d01aabd6ba7ff3 29-31
+src/config/secrets.rs
+  s_7dbd0ff5c4a291::t_da54c02d484a9b 76
+  s_7dbd0ff5c4a291::t_850e6ec85860a0 149,163-166
+src/server/routes/check.rs
+  s_7dbd0ff5c4a291::t_da54c02d484a9b 14-15,56
+src/clients/database/toasty/driver.rs
+  s_7dbd0ff5c4a291::t_d01aabd6ba7ff3 5-7,29,44-46,64-65,86-95,139,150-152,157,169,173-174,176-185,243-358
+src/config/log.rs
+  s_7dbd0ff5c4a291::t_d01aabd6ba7ff3 5-6,18-52,59-61,70,75-81
+  s_7dbd0ff5c4a291::t_b130e620354282 82
+tests/app_start.rs
+  s_7dbd0ff5c4a291::t_d01aabd6ba7ff3 345-369
+tests/support/database/connections.rs
+  s_7dbd0ff5c4a291::t_d01aabd6ba7ff3 8-9,11,28,62,101-103,106,262-308
+  s_7dbd0ff5c4a291::t_4a0a5360a95de5 309
+src/app/mod.rs
+  s_7dbd0ff5c4a291::t_d01aabd6ba7ff3 74-75
+tests/seaorm_connect.rs
+  s_7dbd0ff5c4a291::t_d01aabd6ba7ff3 45,47-48,119-128
+src/config/loader/load.rs
+  s_7dbd0ff5c4a291::t_d01aabd6ba7ff3 39-40,44,50-59,61-63,66
+src/runtime/shutdown.rs
+  s_7dbd0ff5c4a291::t_ded2e0a26b6fc9 267-274,276-280
+  s_7dbd0ff5c4a291::t_475c319de56653 95,234
+  s_7dbd0ff5c4a291::t_277c58f91abe9f 232,275
+src/config/redact.rs
+  s_7dbd0ff5c4a291::t_d01aabd6ba7ff3 26,41,46-48
+src/clients/database/address.rs
+  s_7dbd0ff5c4a291::t_d01aabd6ba7ff3 41-67,105-107,191,220-232,280-293,297,301,303-314,343-351
+  s_7dbd0ff5c4a291::t_8771c5f6dfc7cb 352-354
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8dd6b32971439f935dd06f4f050a09ef11d754ee",
+  "prompts": {},
+  "sessions": {
+    "s_7dbd0ff5c4a291": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f6021a99-fea6-4cee-ad75-cf0a7c0166af",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "vasanth <itsparser@gmail.com>"
+    }
+  }
+}
