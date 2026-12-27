@@ -312,6 +312,122 @@ fn a_part_without_its_slash_does_not_become_another_address() {
     assert!(app(routes).is_err());
 }
 
+/// Notes below projects below workspaces, with a layer on each group.
+fn four_levels() -> Routes {
+    async fn show(
+        caller: Caller,
+        Path((workspace, project, id)): Path<(String, i64, i64)>,
+    ) -> String {
+        format!("{} {workspace} {project} {id}", caller.id())
+    }
+    #[derive(Deserialize)]
+    struct Place {
+        workspace: String,
+        project: i64,
+    }
+    async fn list(Path(place): Path<Place>) -> String {
+        format!("{} {}", place.workspace, place.project)
+    }
+    async fn inner(request: Request, next: Next) -> Response {
+        pass("inner", request, next).await
+    }
+    async fn middle(request: Request, next: Next) -> Response {
+        pass("middle", request, next).await
+    }
+    async fn outer(request: Request, next: Next) -> Response {
+        pass("outer", request, next).await
+    }
+    /// Adds its name to the answer on the way out, so the innermost comes first.
+    async fn pass(name: &'static str, request: Request, next: Next) -> Response {
+        let mut response = next.run(request).await;
+        let name = http::HeaderValue::from_static(name);
+        response.headers_mut().append("x-layer", name);
+        response
+    }
+    let notes = Routes::new("/notes")
+        .get("/", list, Access::Public)
+        .get("/{id}", show, Access::needs("notes:write"))
+        .layer(inner);
+    let projects = Routes::new("/projects/{project}")
+        .get("/", list, Access::SignedIn)
+        .nest(notes)
+        .layer(middle);
+    let workspaces = Routes::new("/workspaces/{workspace}")
+        .nest(projects)
+        .layer(outer)
+        // Added after the layer, so outside of it.
+        .get("/", async |Path(name): Path<String>| name, Access::Public);
+    Routes::new("/v1").nest(workspaces)
+}
+
+#[test]
+fn groups_nest_to_any_depth_and_the_table_shows_each_route_in_full() {
+    let table = four_levels().table();
+    let table: Vec<_> = table.iter().map(ToString::to_string).collect();
+    let project = "/v1/workspaces/{workspace}/projects/{project}";
+    assert_eq!(
+        table,
+        [
+            format!("GET {project} signed in [middle, outer]"),
+            format!("GET {project}/notes public [inner, middle, outer]"),
+            format!("GET {project}/notes/{{id}} needs notes:write [inner, middle, outer]"),
+            "GET /v1/workspaces/{workspace} public".to_owned(),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_nested_route_keeps_its_access_and_reads_the_parameters_of_every_group() {
+    let service = app(four_levels()).unwrap();
+    let project = "/v1/workspaces/acme/projects/7";
+    for (path, token, status, body) in [
+        (project.to_owned(), "", 401, None),
+        (project.to_owned(), "reader", 200, Some("acme 7")),
+        (format!("{project}/notes"), "", 200, Some("acme 7")),
+        (format!("{project}/notes/3"), "", 401, None),
+        (format!("{project}/notes/3"), "reader", 403, None),
+        (
+            format!("{project}/notes/3"),
+            "writer",
+            200,
+            Some("writer acme 7 3"),
+        ),
+        ("/v1/workspaces/acme".to_owned(), "", 200, Some("acme")),
+        // No group answers below another address, nor for its own prefix alone.
+        ("/projects/7/notes".to_owned(), "", 404, None),
+        ("/v1".to_owned(), "", 404, None),
+    ] {
+        let answer = call(&service, Method::GET, &path, token, "").await;
+        assert_eq!(answer.0, status, "{path} as `{token}`");
+        if let Some(body) = body {
+            assert_eq!(answer.1, body, "{path} as `{token}`");
+        }
+    }
+    let reply = calls::call(&service, "GET", &format!("{project}/notes"), &[]).await;
+    let ran: Vec<_> = reply.headers.get_all("x-layer").iter().collect();
+    assert_eq!(ran, ["inner", "middle", "outer"]);
+    let reply = calls::call(&service, "GET", "/v1/workspaces/acme", &[]).await;
+    assert!(!reply.headers.contains_key("x-layer"));
+}
+
+/// Read by name, only one of the two values could reach the handler.
+#[test]
+fn a_parameter_name_that_two_groups_share_is_a_mistake() {
+    let posts = Routes::new("/posts/{id}").get("/", async || (), Access::Public);
+    let error = app(Routes::new("/users/{id}").nest(posts)).err().unwrap();
+    assert_eq!(
+        error.to_string(),
+        "route GET /users/{id}/posts/{id} has the parameter `{id}` more than once: \
+         give each its own name"
+    );
+    assert_eq!(mistakes(&["/{id}/{*id}", "/a/{id}/{id}/{id}"]).len(), 2);
+    // Neither of these is one name twice.
+    assert_eq!(
+        mistakes(&["/b/{id}/{ids}", "/c/{{id}}/{id}", "/d/id/{id}"]),
+        [""; 0]
+    );
+}
+
 #[test]
 fn addresses_that_match_the_same_requests_are_a_mistake() {
     let same = "route GET /a/{name}/b and /a/{id}/b match the same requests: \
