@@ -121,6 +121,9 @@ async fn preview(files: Storage, Job(id): Job<i64>) -> Result<()> {
 Every route says who may call it. No route names Axum or the place where the files are: moving them
 to S3 takes the feature `s3` and other settings, and the code stays as it is.
 
+Groups of routes go inside each other, to any depth: `Routes::new("/v1").nest(notes::routes())`
+answers at `/v1/notes`, and each route keeps its access and its layers.
+
 Not shown here are `NewNote` and `NoteResponse`, two small structs, `src/db.rs` with the table, and
 `src/users.rs` with the function that says who is calling. The whole app is in
 [`tests/readme`](tests/readme), where it is compiled and tested.

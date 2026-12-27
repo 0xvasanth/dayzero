@@ -192,5 +192,27 @@ fn arguments(route: &Route) -> Vec<String> {
             "{label} asks for `Path`, but its address has no parameter such as `{{id}}`"
         ));
     }
+    if let Some(name) = repeated_name(&route.path) {
+        mistakes.push(format!(
+            "{label} has the parameter `{{{name}}}` more than once: give each its own name"
+        ));
+    }
     mistakes
+}
+
+/// The first parameter whose name an earlier one has too, as groups inside each other may.
+fn repeated_name(path: &str) -> Option<&str> {
+    let mut known = Vec::new();
+    path.split('/').find_map(|part| {
+        let name = part.strip_prefix('{')?.strip_suffix('}')?;
+        if name.starts_with('{') {
+            return None;
+        }
+        let name = name.strip_prefix('*').unwrap_or(name);
+        if known.contains(&name) {
+            return Some(name);
+        }
+        known.push(name);
+        None
+    })
 }

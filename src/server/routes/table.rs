@@ -114,6 +114,28 @@ impl Routes {
     }
 
     /// Add the routes of another list, below the address of this one.
+    ///
+    /// The other list can hold nested ones itself, to any depth. Each route keeps its access and
+    /// its layers, and its handler reads the parameters of every group around it, the outermost
+    /// first. So each parameter needs its own name.
+    ///
+    /// ```
+    /// use dayzero::prelude::*;
+    ///
+    /// async fn show(Path((project, id)): Path<(String, i64)>) -> String {
+    ///     format!("note {id} of {project}")
+    /// }
+    ///
+    /// let notes = Routes::new("/notes").get("/{id}", show, Access::SignedIn);
+    /// let projects = Routes::new("/projects/{project}").nest(notes);
+    /// let routes = Routes::new("/v1").nest(projects);
+    ///
+    /// let route = routes.table()[0].to_string();
+    /// assert_eq!(route, "GET /v1/projects/{project}/notes/{id} signed in");
+    /// ```
+    ///
+    /// A [`layer`](Self::layer) of this list runs around the nested routes only if it is added
+    /// after them.
     pub fn nest(mut self, other: Routes) -> Self {
         let base = &self.base;
         let moved = other.list.into_iter().map(|route| Route {
