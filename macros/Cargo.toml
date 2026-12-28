@@ -1,7 +1,7 @@
 [package]
 name = "dayzero-macros"
 # Always the version of dayzero, which asks for exactly this one.
-version = "0.0.4"
+version = "0.0.5"
 description = "The attribute `#[api(…)]` of dayzero. Use it through dayzero."
 edition = "2024"
 rust-version = "1.95"
