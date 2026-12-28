@@ -3,7 +3,7 @@
 //! | A handler asks for | It gets |
 //! | --- | --- |
 //! | [`Path`], [`Query`], [`Json`], [`Form`] | Parts of the request, read and checked |
-//! | `ValidJson`, `ValidQuery`, `ValidPath`, with the feature `validator` | The same, with the app's own rules checked as well |
+//! | `ValidJson`, `ValidForm`, `ValidQuery`, `ValidPath`, with the feature `validator` | The same, with the app's own rules checked as well |
 //! | [`Caller`](crate::Caller) | Who is calling, or an answer that asks to sign in |
 //! | `DbConn`, [`Storage`](crate::storage::Storage), [`Queue`](crate::queue::Queue) and the others | A client that the settings switched on |
 //! | [`State`] | Something the app added itself: a client, a value, or its own settings |
@@ -47,7 +47,7 @@ pub use table::RouteInfo;
 // An app takes these from the root of the crate, and the docs show them only there.
 #[doc(hidden)]
 #[cfg(feature = "validator")]
-pub use arguments::{ValidJson, ValidPath, ValidQuery};
+pub use arguments::{ValidForm, ValidJson, ValidPath, ValidQuery};
 #[doc(hidden)]
 pub use {
     access::Access,

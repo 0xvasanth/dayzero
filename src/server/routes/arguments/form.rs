@@ -8,7 +8,7 @@ use crate::server::routes::arguments::body;
 use crate::server::routes::{Argument, Needs, Request};
 use crate::{Error, Result};
 
-const FORM: &str = "application/x-www-form-urlencoded";
+pub(super) const FORM: &str = "application/x-www-form-urlencoded";
 
 /// The body of the request, read as a web form without files. For one with files there is
 /// [`Upload`](crate::server::routes::Upload).

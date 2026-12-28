@@ -40,7 +40,7 @@ impl<T: DeserializeOwned + JsonSchema + Validate + Send> Argument<Request> for V
     }
 
     fn describe(operation: &mut Operation) {
-        operation.body::<T>();
+        operation.body::<T>("application/json");
     }
 
     async fn take(request: &mut Request, clients: &Clients) -> Result<Self> {

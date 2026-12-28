@@ -1,11 +1,16 @@
 //! Signing up, and finding out who is calling.
 
+use dayzero::openapi::{apply, doc_comments};
 use dayzero::prelude::*;
 use dayzero::sea_orm::DbConn;
 
 use crate::db::service;
 use crate::schema::users::{NewUser, SignedUp};
 
+/// Sign up, and get the token that every other request needs.
+///
+/// It is shown only this once.
+#[apply(doc_comments)]
 pub async fn sign_up(db: DbConn, ValidJson(new): ValidJson<NewUser>) -> Result<Json<SignedUp>> {
     let user = service::users::create(&db, new.name).await?;
     Ok(Json(user.into()))

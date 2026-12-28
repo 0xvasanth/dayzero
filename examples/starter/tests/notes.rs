@@ -91,6 +91,8 @@ async fn the_description_shows_the_rules_that_hold() {
         (&title["minLength"], &title["maxLength"]),
         (&json!(1), &json!(100))
     );
+    // The comment above the handler.
+    assert_eq!(file["paths"]["/notes"]["post"]["summary"], "Write a note.");
 
     let token = ann(&app).await;
     for (letters, status) in [(0, 422), (100, 200), (101, 422)] {

@@ -1,27 +1,24 @@
 //! A handler together with its description.
 
 use std::marker::PhantomData;
-use std::sync::Arc;
-
-use serde_json::Value;
 
 use crate::Result;
 use crate::clients::Clients;
 use crate::server::routes::openapi::{DescribeAnswer, Operation};
 use crate::server::routes::{Handler, Needs, Request};
 
-/// A handler that says what it answers. [`doc`] makes one.
+/// A handler that says what it answers. [`doc`](fn@doc) makes one.
 #[must_use = "hand it to `Routes::get` or one of the others"]
 pub struct Doc<H, Args> {
     handler: H,
-    operation: Operation,
+    pub(super) operation: Operation,
     args: PhantomData<fn(Args)>,
 }
 
 /// Describe the answer of `handler` by the type that it returns.
 ///
 /// Its checked arguments are described without this as well. See the [module](self::super) for an
-/// example.
+/// example, and [`doc!`](macro@super::doc) for what the comment above the handler says.
 pub fn doc<H, Args>(handler: H) -> Doc<H, Args>
 where
     H: Handler<Request, Args, Output: DescribeAnswer>,
@@ -32,41 +29,6 @@ where
         handler,
         operation,
         args: PhantomData,
-    }
-}
-
-impl<H, Args> Doc<H, Args> {
-    /// One line that says what the route does.
-    pub fn summary(mut self, text: impl Into<String>) -> Self {
-        self.operation.summary = Some(text.into());
-        self
-    }
-
-    /// The name of a file in the form that the handler reads with [`Upload`](crate::Upload).
-    pub fn file(mut self, field: impl Into<String>) -> Self {
-        let files = self.operation.form.get_or_insert_default();
-        files.push(field.into());
-        self
-    }
-
-    /// Change the finished operation, for everything of OpenAPI that has no method here.
-    ///
-    /// Nothing checks what it says, so a test should compare it with a real answer.
-    ///
-    /// ```
-    /// use dayzero::openapi::doc;
-    /// use dayzero::prelude::*;
-    ///
-    /// async fn list() -> String { "all notes".into() }
-    ///
-    /// let old = doc(list).edit(|operation| operation["deprecated"] = true.into());
-    /// let routes = Routes::new("/notes").get("/", old, Access::Public);
-    /// let file = routes.openapi("Notes", "1.0.0");
-    /// assert_eq!(file["paths"]["/notes"]["get"]["deprecated"], true);
-    /// ```
-    pub fn edit(mut self, change: impl Fn(&mut Value) + Send + Sync + 'static) -> Self {
-        self.operation.edits.push(Arc::new(change));
-        self
     }
 }
 

@@ -4,25 +4,34 @@ use http::StatusCode;
 use serde_json::{Map, Value, json};
 
 use crate::server::routes::Access;
-use crate::server::routes::openapi::Operation;
+use crate::server::routes::openapi::about::Webhook;
+use crate::server::routes::openapi::operation::Field;
 use crate::server::routes::openapi::schemas::Schemas;
+use crate::server::routes::openapi::{Answer, Operation};
 use crate::server::routes::table::Route;
 
-/// The name of the way to sign in.
-pub(super) const SIGN_IN: &str = "bearer";
-
-/// One route as an operation.
-pub(super) fn operation(route: &Route, schemas: &mut Schemas) -> Value {
+/// One route as an operation. `sign_ins` are the names of the ways to sign in.
+pub(super) fn operation(route: &Route, sign_ins: &[&String], schemas: &mut Schemas) -> Value {
     let known = &route.operation;
     let mut all = Map::new();
-    if let Some(summary) = &known.summary {
-        all.insert("summary".into(), json!(summary));
+    for (name, text) in [
+        ("summary", &known.summary),
+        ("description", &known.description),
+        ("operationId", &known.id),
+    ] {
+        if let Some(text) = text {
+            all.insert(name.into(), json!(text));
+        }
     }
-    if let Some(tag) = &known.tag {
-        all.insert("tags".into(), json!([tag]));
+    if !known.tags.is_empty() {
+        all.insert("tags".into(), json!(known.tags));
+    }
+    if known.deprecated {
+        all.insert("deprecated".into(), true.into());
     }
     let mut parameters = path(&route.path, known, schemas);
     parameters.extend(query(known, schemas));
+    parameters.extend(known.params.iter().map(|param| param.finish(schemas)));
     if !parameters.is_empty() {
         all.insert("parameters".into(), parameters.into());
     }
@@ -30,14 +39,29 @@ pub(super) fn operation(route: &Route, schemas: &mut Schemas) -> Value {
         all.insert("requestBody".into(), body);
     }
     all.insert("responses".into(), answers(route, schemas));
-    match route.access {
-        Access::Public => None,
-        Access::SignedIn => all.insert("security".into(), json!([{ SIGN_IN: [] }])),
-        Access::Needs(permission) => {
-            all.insert("security".into(), json!([{ SIGN_IN: [permission] }]))
-        }
+    let permissions = match route.access {
+        Access::Public => return all.into(),
+        Access::SignedIn => json!([]),
+        Access::Needs(permission) => json!([permission]),
     };
+    let ways = sign_ins
+        .iter()
+        .map(|way| json!({ (way.as_str()): permissions }));
+    all.insert("security".into(), ways.collect());
     all.into()
+}
+
+/// A request that the app sends.
+pub(super) fn webhook(hook: &Webhook, schemas: &mut Schemas) -> Value {
+    let schema = schemas.written(hook.body);
+    json!({ "post": {
+        "summary": hook.summary,
+        "requestBody": {
+            "required": true,
+            "content": { "application/json": { "schema": schema } },
+        },
+        "responses": { "2XX": { "description": "It arrived" } },
+    } })
 }
 
 /// The address as OpenAPI writes it, which has no sign for a parameter that takes all the rest.
@@ -90,25 +114,49 @@ fn without_null(mut schema: Value) -> Value {
 }
 
 fn body(known: &Operation, schemas: &mut Schemas) -> Option<Value> {
-    let (kind, schema) = match (&known.form, known.body) {
-        (Some(files), _) => {
-            let file = json!({ "type": "string", "contentMediaType": "application/octet-stream" });
-            let fields: Map<_, _> = files
-                .iter()
-                .map(|name| (name.clone(), file.clone()))
-                .collect();
-            let schema = json!({ "type": "object", "properties": fields, "required": files });
-            ("multipart/form-data", schema)
-        }
-        (None, Some(make)) => ("application/json", schemas.read(make)),
-        (None, None) => return None,
+    if !known.has_body() {
+        return None;
+    }
+    let mut all = Map::new();
+    if let Some(fields) = &known.form {
+        all.insert("multipart/form-data".into(), content(Some(form(fields))));
+    }
+    let checked = known.body.map(|(kind, make)| (kind, Some(make)));
+    for (kind, make) in checked.into_iter().chain(known.own_body.iter().copied()) {
+        let schema = make.map(|make| schemas.read(make));
+        all.insert(kind.into(), content(schema));
+    }
+    for one in all.values_mut() {
+        add_examples(one, &known.examples);
+    }
+    Some(json!({ "required": true, "content": all }))
+}
+
+fn form(fields: &[Field]) -> Value {
+    let shape = |field: &Field| match field.is_file {
+        true => json!({ "type": "string", "contentMediaType": "application/octet-stream" }),
+        false => json!({ "type": "string" }),
     };
-    Some(json!({ "required": true, "content": { kind: { "schema": schema } } }))
+    let shapes: Map<_, _> = fields.iter().map(|f| (f.name.clone(), shape(f))).collect();
+    let required = fields.iter().filter(|field| field.required);
+    let required: Vec<_> = required.map(|field| &field.name).collect();
+    json!({ "type": "object", "properties": shapes, "required": required })
+}
+
+fn content(schema: Option<Value>) -> Value {
+    schema.map_or_else(|| json!({}), |schema| json!({ "schema": schema }))
+}
+
+fn add_examples(content: &mut Value, examples: &Map<String, Value>) {
+    for (name, value) in examples {
+        content["examples"][name] = json!({ "value": value });
+    }
 }
 
 fn answers(route: &Route, schemas: &mut Schemas) -> Value {
     let known = &route.operation;
     let mut all = Map::new();
+    let told: Vec<_> = known.answer.iter().chain(&known.more_answers).collect();
     // What dayzero answers itself, before the handler runs.
     for (status, can_be) in [
         (StatusCode::UNAUTHORIZED, route.access != Access::Public),
@@ -118,31 +166,40 @@ fn answers(route: &Route, schemas: &mut Schemas) -> Value {
         ),
         (StatusCode::UNPROCESSABLE_ENTITY, known.is_checked()),
     ] {
-        if can_be {
-            all.insert(status.as_str().into(), error(reason(status)));
+        if can_be && told.iter().all(|answer| answer.status != status) {
+            add_answer(&mut all, &Answer::error(status), schemas);
         }
     }
-    all.insert("default".into(), error("Any other error"));
-    if let Some(answer) = &known.answer {
-        let mut said = json!({ "description": reason(answer.status) });
-        if let Some((kind, make)) = answer.content {
-            let shape = make.map(|make| json!({ "schema": schemas.written(make) }));
-            said["content"] = json!({ kind: shape.unwrap_or_else(|| json!({})) });
-        }
-        all.insert(answer.status.as_str().into(), said);
+    for answer in told {
+        add_answer(&mut all, answer, schemas);
     }
+    let schema = json!({ "$ref": "#/components/schemas/ErrorResponse" });
+    let other = json!({
+        "description": "Any other error",
+        "content": { "application/json": { "schema": schema } },
+    });
+    all.insert("default".into(), other);
     all.into()
+}
+
+/// Answers with the same status are one answer, with the content types of all.
+fn add_answer(all: &mut Map<String, Value>, answer: &Answer, schemas: &mut Schemas) {
+    let said = all
+        .entry(answer.status.as_str())
+        .or_insert_with(|| json!({ "description": reason(answer.status) }));
+    if let Some(text) = &answer.description {
+        said["description"] = json!(text);
+    }
+    for (name, text) in &answer.headers {
+        said["headers"][name] = json!({ "description": text, "schema": { "type": "string" } });
+    }
+    if let Some((kind, make)) = answer.content {
+        let mut content = content(make.map(|make| schemas.written(make)));
+        add_examples(&mut content, &answer.examples);
+        said["content"][kind] = content;
+    }
 }
 
 fn reason(status: StatusCode) -> &'static str {
     status.canonical_reason().unwrap_or("An answer")
-}
-
-/// Every error has the same shape.
-fn error(description: &str) -> Value {
-    let schema = json!({ "$ref": "#/components/schemas/ErrorResponse" });
-    json!({
-        "description": description,
-        "content": { "application/json": { "schema": schema } },
-    })
 }

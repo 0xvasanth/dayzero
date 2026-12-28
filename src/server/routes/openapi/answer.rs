@@ -1,40 +1,90 @@
-//! What the description of the API says about the answer of a handler.
+//! What the description of the API says about one answer of a handler.
 
-use bytes::Bytes;
-use http::{HeaderMap, StatusCode};
+use http::StatusCode;
 use schemars::JsonSchema;
+use serde_json::{Map, Value};
 
+use crate::error::ErrorResponse;
 use crate::server::routes::openapi::operation::{Make, make};
-use crate::server::routes::{Created, Download, Json, Sse};
 
-/// The answer of a handler that went well: its status, its content type and its shape.
+/// One answer of a handler: its status, its content type and its shape.
+///
+/// ```
+/// use dayzero::StatusCode;
+/// use dayzero::openapi::Answer;
+///
+/// let answer = Answer::json::<Vec<String>>(StatusCode::OK)
+///     .description("The names, sorted")
+///     .header("x-total", "How many there are")
+///     .example("two", serde_json::json!(["Ada", "Bob"]));
+/// ```
 #[derive(Clone)]
 pub struct Answer {
     pub(super) status: StatusCode,
+    pub(super) description: Option<String>,
+    pub(super) headers: Vec<(String, String)>,
     pub(super) content: Option<(&'static str, Option<Make>)>,
+    pub(super) examples: Map<String, Value>,
 }
 
 impl Answer {
     /// Nothing but the status.
     pub fn empty(status: StatusCode) -> Self {
-        let content = None;
-        Self { status, content }
+        Self {
+            status,
+            description: None,
+            headers: Vec::new(),
+            content: None,
+            examples: Map::new(),
+        }
     }
 
     /// A `T` in JSON.
     pub fn json<T: JsonSchema>(status: StatusCode) -> Self {
-        let content = Some(("application/json", Some(make::<T> as Make)));
-        Self { status, content }
+        Self::content(status, "application/json").shape::<T>()
     }
 
     /// Something else of this content type, such as `image/png`, or `*/*` for any.
     pub fn content(status: StatusCode, kind: &'static str) -> Self {
-        let content = Some((kind, None));
-        Self { status, content }
+        Self {
+            content: Some((kind, None)),
+            ..Self::empty(status)
+        }
+    }
+
+    /// The error that dayzero makes of an [`Error`](crate::Error), with this status.
+    pub fn error(status: StatusCode) -> Self {
+        Self::json::<ErrorResponse>(status)
+    }
+
+    /// The content has the shape of a `T`, for a content type that is not JSON.
+    pub fn shape<T: JsonSchema>(mut self) -> Self {
+        if let Some((_, shape)) = &mut self.content {
+            *shape = Some(make::<T>);
+        }
+        self
+    }
+
+    /// When it is answered. Without this, it is the name of the status.
+    pub fn description(mut self, text: impl Into<String>) -> Self {
+        self.description = Some(text.into());
+        self
+    }
+
+    /// A header that comes with it, and what it says.
+    pub fn header(mut self, name: impl Into<String>, text: impl Into<String>) -> Self {
+        self.headers.push((name.into(), text.into()));
+        self
+    }
+
+    /// An example of the content.
+    pub fn example(mut self, name: impl Into<String>, value: Value) -> Self {
+        self.examples.insert(name.into(), value);
+        self
     }
 }
 
-/// An answer whose type says what it looks like, for [`doc`](super::doc).
+/// An answer whose type says what it looks like, for [`doc`](fn@super::doc).
 ///
 /// ```
 /// use dayzero::openapi::{Answer, DescribeAnswer};
@@ -64,65 +114,4 @@ impl Answer {
 pub trait DescribeAnswer {
     /// The status, the content type and the shape.
     fn describe() -> Answer;
-}
-
-impl<T: JsonSchema> DescribeAnswer for Json<T> {
-    fn describe() -> Answer {
-        Answer::json::<T>(StatusCode::OK)
-    }
-}
-
-impl DescribeAnswer for () {
-    fn describe() -> Answer {
-        Answer::empty(StatusCode::OK)
-    }
-}
-
-/// Answers that have a content type and no schema.
-macro_rules! content {
-    ($($answer:ty: $kind:literal,)*) => {$(
-        impl DescribeAnswer for $answer {
-            fn describe() -> Answer {
-                Answer::content(StatusCode::OK, $kind)
-            }
-        }
-    )*};
-}
-
-content! {
-    &'static str: "text/plain",
-    String: "text/plain",
-    Bytes: "application/octet-stream",
-    Vec<u8>: "application/octet-stream",
-    Download: "*/*",
-    Sse: "text/event-stream",
-}
-
-impl<T: DescribeAnswer> DescribeAnswer for Created<T> {
-    fn describe() -> Answer {
-        Answer {
-            status: StatusCode::CREATED,
-            ..T::describe()
-        }
-    }
-}
-
-impl<T: DescribeAnswer, E> DescribeAnswer for Result<T, E> {
-    fn describe() -> Answer {
-        T::describe()
-    }
-}
-
-/// Without the headers, whose names the type does not say.
-impl<T: DescribeAnswer> DescribeAnswer for (HeaderMap, T) {
-    fn describe() -> Answer {
-        T::describe()
-    }
-}
-
-/// Without the headers, whose names the type does not say.
-impl<Name, Value, T: DescribeAnswer, const N: usize> DescribeAnswer for ([(Name, Value); N], T) {
-    fn describe() -> Answer {
-        T::describe()
-    }
 }

@@ -5,15 +5,20 @@ use serde_json::{Map, Value, json};
 
 use crate::error::ErrorResponse;
 use crate::server::routes::openapi::operation::make;
-use crate::server::routes::openapi::parts::{SIGN_IN, address, operation};
+use crate::server::routes::openapi::parts::{address, operation, webhook};
 use crate::server::routes::openapi::schemas::Schemas;
+use crate::server::routes::openapi::{OpenApi, SignIn};
+use crate::server::routes::table::Route;
 use crate::server::routes::{Access, Routes};
 
 impl Routes {
     /// Show every route added so far in the group `name`, unless it has a group already.
     pub fn tag(mut self, name: &str) -> Self {
         for route in &mut self.list {
-            route.operation.tag.get_or_insert_with(|| name.to_owned());
+            let tags = &mut route.operation.tags;
+            if tags.is_empty() {
+                tags.push(name.to_owned());
+            }
         }
         self
     }
@@ -31,17 +36,25 @@ impl Routes {
     /// example.
     ///
     /// A route that is not described is there as well, with its address and who may call it.
-    pub fn openapi(&self, title: &str, version: &str) -> Value {
+    pub fn openapi(&self, about: &OpenApi) -> Value {
+        let mut sign_ins = about.sign_ins.clone();
+        if sign_ins.is_empty() {
+            sign_ins.insert("bearer".into(), SignIn::bearer().into_value());
+        }
+        let ways: Vec<_> = sign_ins.keys().collect();
         let mut schemas = Schemas::new();
         // First, so that a type of the app with the same name gets the other name.
         schemas.written(make::<ErrorResponse>);
         let mut paths = Map::<String, Value>::new();
-        for route in self.list.iter().filter(|route| !route.operation.hidden) {
+        for route in self.described() {
             let place = paths
                 .entry(address(&route.path))
                 .or_insert_with(|| json!({}));
-            place[route.method.as_str().to_lowercase()] = operation(route, &mut schemas);
+            place[method(route)] = operation(route, &ways, &mut schemas);
         }
+        let hooks = about.webhooks.iter();
+        let hooks = hooks.map(|hook| (hook.name.clone(), webhook(hook, &mut schemas)));
+        let hooks: Map<_, _> = hooks.collect();
 
         let operations = paths.values_mut().filter_map(Value::as_object_mut);
         let operations = operations.flat_map(|place| place.values_mut());
@@ -55,30 +68,35 @@ impl Routes {
         });
         let schemas = schemas.finish(sent);
 
-        for route in self.list.iter().filter(|route| !route.operation.hidden) {
-            let place = &mut paths[&address(&route.path)];
-            let finished = &mut place[route.method.as_str().to_lowercase()];
+        for route in self.described() {
+            let finished = &mut paths[&address(&route.path)][method(route)];
             route.operation.edits.iter().for_each(|edit| edit(finished));
         }
-        json!({
-            "openapi": "3.1.0",
-            "info": { "title": title, "version": version },
-            "paths": paths,
-            "components": {
-                "schemas": schemas,
-                "securitySchemes": { SIGN_IN: { "type": "http", "scheme": "bearer" } },
-            },
-        })
+        let mut all = about.all.clone();
+        all["paths"] = paths.into();
+        if !hooks.is_empty() {
+            all["webhooks"] = hooks.into();
+        }
+        all["components"] = json!({ "schemas": schemas, "securitySchemes": sign_ins });
+        about.edits.iter().for_each(|edit| edit(&mut all));
+        all
+    }
+
+    /// The same document in YAML.
+    pub fn openapi_yaml(&self, about: &OpenApi) -> String {
+        serde_yaml::to_string(&self.openapi(about)).expect("JSON can always be written as YAML")
     }
 
     /// Answer `GET` at `path` with the description of every route added so far. It is not in there
-    /// itself.
-    pub fn serve_openapi(self, path: &str, title: &str, version: &str, access: Access) -> Self {
-        let file = Bytes::from(self.openapi(title, version).to_string());
-        let show = move || {
-            let answer = ([("content-type", "application/json")], file.clone());
-            std::future::ready(answer)
+    /// itself. If `path` ends with `.yaml` or `.yml`, it is in YAML, and otherwise in JSON.
+    pub fn serve_openapi(self, path: &str, about: &OpenApi, access: Access) -> Self {
+        let (kind, file) = if path.ends_with(".yaml") || path.ends_with(".yml") {
+            ("application/yaml", self.openapi_yaml(about))
+        } else {
+            ("application/json", self.openapi(about).to_string())
         };
+        let file = Bytes::from(file);
+        let show = move || std::future::ready(([("content-type", kind)], file.clone()));
         let mut routes = self.get(path, show, access);
         if let Some(route) = routes.list.last_mut() {
             route.operation.hidden = true;
@@ -86,14 +104,17 @@ impl Routes {
         routes
     }
 
+    fn described(&self) -> impl Iterator<Item = &Route> {
+        self.list.iter().filter(|route| !route.operation.hidden)
+    }
+
     /// What the description leaves out, one line each: bodies and paths that are read without a
-    /// check, and answers without [`doc`](super::doc). Empty if everything is described.
+    /// check, and answers without [`doc`](fn@super::doc). Empty if everything is described.
     pub fn undescribed(&self) -> Vec<String> {
         let mut missing = Vec::new();
-        for route in self.list.iter().filter(|route| !route.operation.hidden) {
+        for route in self.described() {
             let (known, label) = (&route.operation, route.label());
-            let has_body = known.body.is_some() || known.form.is_some();
-            if let Some(reader) = route.needs.body.first().filter(|_| !has_body) {
+            if let Some(reader) = route.needs.body.first().filter(|_| !known.has_body()) {
                 missing.push(format!(
                     "{label}: its body is read by `{reader}`, not `ValidJson`"
                 ));
@@ -104,7 +125,9 @@ impl Routes {
                 ));
             }
             if known.form.as_ref().is_some_and(Vec::is_empty) {
-                missing.push(format!("{label}: the files of its form need `Doc::file`"));
+                missing.push(format!(
+                    "{label}: the fields of its form need `Doc::file` or `Doc::text`"
+                ));
             }
             if known.answer.is_none() {
                 missing.push(format!(
@@ -114,4 +137,9 @@ impl Routes {
         }
         missing
     }
+}
+
+/// The method of a route, as OpenAPI writes it.
+fn method(route: &Route) -> String {
+    route.method.as_str().to_lowercase()
 }

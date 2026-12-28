@@ -15,6 +15,8 @@ mod start;
 mod state;
 mod upload;
 #[cfg(feature = "validator")]
+mod valid_form;
+#[cfg(feature = "validator")]
 mod valid_json;
 #[cfg(feature = "validator")]
 mod valid_params;
@@ -32,6 +34,8 @@ pub use path::Path;
 pub use query::Query;
 pub use state::State;
 pub use upload::{FormField, FormFile, Upload};
+#[cfg(feature = "validator")]
+pub use valid_form::ValidForm;
 #[cfg(feature = "validator")]
 pub use valid_json::ValidJson;
 #[cfg(feature = "validator")]

@@ -73,7 +73,7 @@
 //! | `csv`, `json` | The modules `csv` and `json`, for large files |
 //! | `metrics`, `otel` | The modules `metrics` and `otel` |
 //! | `openapi` | The module [`openapi`]: a description of the API for tools such as Swagger |
-//! | `validator` | `ValidJson`, `ValidQuery` and `ValidPath`, which check a request with the `validator` crate. Brings `openapi` along |
+//! | `validator` | `ValidJson`, `ValidForm`, `ValidQuery` and `ValidPath`, which check a request with the `validator` crate. Brings `openapi` along |
 //! | `full` | All of the above except `kafka-tls` |
 //! | `arch` | `testing::structure`: tests that keep an app to its own folder structure |
 
@@ -148,6 +148,6 @@ pub use server::routes::{
 };
 #[doc(inline)]
 #[cfg(feature = "validator")]
-pub use server::routes::{ValidJson, ValidPath, ValidQuery};
+pub use server::routes::{ValidForm, ValidJson, ValidPath, ValidQuery};
 #[cfg(feature = "seaorm")]
 pub use {sea_orm, sea_orm_migration};

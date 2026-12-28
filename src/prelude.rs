@@ -13,7 +13,7 @@ pub use crate::{
     Response, Result, Routes, State, Token, Upload,
 };
 #[cfg(feature = "validator")]
-pub use crate::{ValidJson, ValidPath, ValidQuery};
+pub use crate::{ValidForm, ValidJson, ValidPath, ValidQuery};
 // Their own pages are in the modules they come from.
 #[doc(no_inline)]
 pub use crate::{

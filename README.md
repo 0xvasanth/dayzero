@@ -218,7 +218,7 @@ A feature makes something available, and its section in the settings turns it on
 | `otel` | Traces, sent with OpenTelemetry | `otel` |
 | **Requests and answers** | | |
 | `openapi` | A description of your API for tools such as Swagger, built from the routes | |
-| `validator` | `ValidJson`, `ValidQuery` and `ValidPath`, which check a request with the rules of the `validator` crate. Brings `openapi` along | |
+| `validator` | `ValidJson`, `ValidForm`, `ValidQuery` and `ValidPath`, which check a request with the rules of the `validator` crate. Brings `openapi` along | |
 | **All and extra** | | |
 | `full` | All of the above except `kafka-tls` | |
 | `arch` | For `dev-dependencies`: tests that keep an app to its own folder structure | |
@@ -243,24 +243,36 @@ pub struct NewNote {
     pub title: String,
 }
 
+/// Write a note.
+#[apply(doc_comments)]
 async fn create(db: DbConn, ValidJson(new): ValidJson<NewNote>) -> Result<Json<NoteResponse>> {
     // ...
 }
 
 pub fn routes() -> Routes {
+    let create = doc!(create).error(StatusCode::CONFLICT, "There is a note with this title");
     Routes::new("/notes")
-        .post("/", doc(create), Access::needs("notes:write"))
+        .post("/", create, Access::needs("notes:write"))
         .tag("notes")
 }
 
+let about = OpenApi::new("My app", "1.0.0")
+    .server("https://api.example.com", "Production")
+    .sign_in("session", SignIn::cookie("session"));
 let routes = Routes::new("/v1").nest(notes::routes());
-routes.serve_openapi("/openapi.json", "My app", "1.0.0", Access::Public)
+routes.serve_openapi("/openapi.json", &about, Access::Public)
 ```
 
-`ValidJson`, `ValidQuery` and `ValidPath` describe what a route takes, and `doc` around the handler
-adds what it answers. Groups inside each other keep their descriptions. `Routes::undescribed` lists
-what is missing, for a test. The types need the crates `schemars` and `validator`. The module
-`dayzero::openapi` has the whole example, and what a schema cannot show.
+- `ValidJson`, `ValidForm`, `ValidQuery` and `ValidPath` describe what a route takes.
+- `doc!` around the handler adds what it answers, and the comment above it.
+- After that, each route can say what no type can: other answers, examples, headers, cookies, or that
+  it is deprecated. `OpenApi` does so for the whole API.
+- Groups inside each other keep their descriptions.
+- A path that ends with `.yaml` answers in YAML.
+- `Routes::undescribed` lists what is missing, for a test.
+
+The types need the crates `schemars` and `validator`. The module `dayzero::openapi` has the whole
+example, and what a schema cannot show.
 
 ## Tests
 

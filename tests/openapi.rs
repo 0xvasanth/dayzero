@@ -5,7 +5,7 @@
 mod calls;
 
 use calls::{JSON, call, connect, request, send};
-use dayzero::openapi::doc;
+use dayzero::openapi::{Answer, OpenApi, Param, SignIn, apply, doc, doc_comments};
 use dayzero::prelude::*;
 use dayzero::server::routes::{Created, Service};
 use schemars::JsonSchema;
@@ -150,7 +150,7 @@ fn routes() -> Routes {
 const NOTES: &str = "/v1/projects/{project}/notes";
 
 fn file() -> Value {
-    routes().openapi("Notes", "1.2.3")
+    routes().openapi(&OpenApi::new("Notes", "1.2.3"))
 }
 
 /// The part of the file that `place` links to, or the part itself.
@@ -365,7 +365,7 @@ fn a_type_of_the_app_does_not_take_the_place_of_the_errors() {
     }
     let file = Routes::new("/")
         .get("/", doc(show), Access::Public)
-        .openapi("Own", "1");
+        .openapi(&OpenApi::new("Own", "1"));
     let answers = &file["paths"]["/"]["get"]["responses"];
     let schema = |status: &str| {
         let schema = &answers[status]["content"]["application/json"]["schema"];
@@ -384,7 +384,7 @@ async fn an_app_can_serve_the_file_and_keep_routes_out_of_it() {
     let routes = Routes::new("/")
         .nest(inner.undocumented())
         .nest(files::routes())
-        .serve_openapi("/openapi.json", "Files", "1", Access::Public);
+        .serve_openapi("/openapi.json", &OpenApi::new("Files", "1"), Access::Public);
     assert_eq!(routes.undescribed(), [""; 0]);
     let server = connect(routes);
     let reply = call(&server, "GET", "/openapi.json", &[]).await;
@@ -402,7 +402,7 @@ fn what_nothing_checks_is_left_out_and_reported() {
     let routes = Routes::new("/files")
         .put("/{id}", save, Access::Public)
         .post("/", doc(upload), Access::Public);
-    let file = routes.openapi("Files", "1");
+    let file = routes.openapi(&OpenApi::new("Files", "1"));
     let put = &file["paths"]["/files/{id}"]["put"];
     assert_eq!(put.get("requestBody"), None);
     assert_eq!(put["parameters"][0]["schema"], json!({ "type": "string" }));
@@ -412,7 +412,200 @@ fn what_nothing_checks_is_left_out_and_reported() {
             "route PUT /files/{id}: its body is read by `Json<New>`, not `ValidJson`",
             "route PUT /files/{id}: its address is read by `Path`, not `ValidPath`",
             "route PUT /files/{id}: its answer needs `doc` around the handler",
-            "route POST /files: the files of its form need `Doc::file`",
+            "route POST /files: the fields of its form need `Doc::file` or `Doc::text`",
         ]
     );
+}
+
+/// What an operation or an answer says is in its own place in the file, beside what the types say.
+#[tokio::test]
+async fn a_route_can_say_what_its_types_do_not() {
+    #[derive(Serialize, JsonSchema)]
+    struct Conflict {
+        newest: u32,
+    }
+    /// Save a note.
+    ///
+    /// The old one is **gone**.
+    #[apply(doc_comments)]
+    async fn save(ValidJson(new): ValidJson<files::New>) -> Json<String> {
+        Json(new.path)
+    }
+    let save = doc!(save)
+        .id("saveNote")
+        .tag("notes")
+        .tag("admin")
+        .deprecated()
+        .param(Param::header("x-try").shape::<u32>().required())
+        .param(Param::cookie("theme").description("Colors").example("dark"))
+        .example("short", json!({ "path": "a" }))
+        .answers(|answer| {
+            answer
+                .header("etag", "Its version")
+                .example("one", json!("a"))
+        })
+        .answer(Answer::content(StatusCode::OK, "text/csv"))
+        .answer(Answer::json::<u64>(StatusCode::CREATED).description("It is new"))
+        .answer(Answer::json::<Conflict>(StatusCode::CONFLICT))
+        .error(StatusCode::UNPROCESSABLE_ENTITY, "The path is taken");
+    let routes = Routes::new("/")
+        .put("/", save, Access::Public)
+        .tag("not this one");
+    let file = routes.openapi(&OpenApi::new("Notes", "1"));
+    let put = &file["paths"]["/"]["put"];
+    assert_eq!(put["summary"], "Save a note.");
+    assert_eq!(put["description"], "The old one is **gone**.");
+    assert_eq!(put["operationId"], "saveNote");
+    assert_eq!(put["tags"], json!(["notes", "admin"]));
+    assert_eq!(put["deprecated"], true);
+    let tries = json!({ "type": "integer", "format": "uint32", "minimum": 0 });
+    let theme = json!({ "type": "string" });
+    assert_eq!(
+        put["parameters"],
+        json!([
+            { "name": "x-try", "in": "header", "required": true, "schema": tries },
+            {
+                "name": "theme", "in": "cookie", "required": false, "schema": theme,
+                "description": "Colors", "example": "dark",
+            },
+        ])
+    );
+    let body = &put["requestBody"]["content"]["application/json"];
+    assert_eq!(body["examples"]["short"]["value"], json!({ "path": "a" }));
+    assert!(agrees(
+        &file,
+        &body["schema"],
+        &body["examples"]["short"]["value"]
+    ));
+
+    let answers = &put["responses"];
+    let ok = &answers["200"];
+    let kinds: Vec<_> = ok["content"].as_object().unwrap().keys().collect();
+    assert_eq!(kinds, ["application/json", "text/csv"]);
+    assert_eq!(
+        ok["content"]["application/json"]["examples"]["one"]["value"],
+        "a"
+    );
+    assert_eq!(ok["headers"]["etag"]["description"], "Its version");
+    assert_eq!(answers["201"]["description"], "It is new");
+    let conflict = follow(
+        &file,
+        &answers["409"]["content"]["application/json"]["schema"],
+    );
+    assert_eq!(conflict["required"], json!(["newest"]));
+    // In place of what dayzero says about this status.
+    assert_eq!(answers["422"]["description"], "The path is taken");
+}
+
+#[test]
+fn bodies_that_are_not_json_are_described_too() {
+    async fn upload(_: Upload) {}
+    async fn read(_: Body) {}
+    async fn sign_up(ValidForm(_): ValidForm<files::New>) {}
+    let upload = doc(upload)
+        .file("picture")
+        .optional_file("small")
+        .text("title")
+        .optional_text("note");
+    let routes = Routes::new("/")
+        .post("/upload", upload, Access::Public)
+        .post(
+            "/read",
+            doc(read)
+                .body("text/csv")
+                .body_of::<files::New>("application/xml"),
+            Access::Public,
+        )
+        .post("/form", doc(sign_up), Access::Public);
+    assert_eq!(routes.undescribed(), [""; 0]);
+    let file = routes.openapi(&OpenApi::new("Files", "1"));
+    let content = |path: &str| &file["paths"][path]["post"]["requestBody"]["content"];
+
+    let form = &content("/upload")["multipart/form-data"]["schema"];
+    assert_eq!(form["required"], json!(["picture", "title"]));
+    assert_eq!(form["properties"]["note"], json!({ "type": "string" }));
+    assert!(form["properties"]["small"]["contentMediaType"].is_string());
+
+    assert_eq!(content("/read")["text/csv"], json!({}));
+    for schema in [
+        &content("/read")["application/xml"]["schema"],
+        &content("/form")["application/x-www-form-urlencoded"]["schema"],
+    ] {
+        assert_eq!(follow(&file, schema)["required"], json!(["path"]));
+    }
+}
+
+#[tokio::test]
+async fn a_form_has_to_keep_its_rules() {
+    async fn sign_up(ValidForm(group): ValidForm<notes::Group>) -> String {
+        group.project
+    }
+    let server = connect(Routes::new("/").post("/", sign_up, Access::Public));
+    let form = ("content-type", "application/x-www-form-urlencoded");
+    for (body, status) in [("project=short", 200), ("project=longer", 422), ("", 422)] {
+        let reply = send(&server, request("POST", "/", &[form], body.to_owned())).await;
+        assert_eq!(reply.status, status, "{body}: {}", reply.body);
+    }
+}
+
+fn about() -> OpenApi {
+    OpenApi::new("Notes", "1.0")
+        .description("Write notes.")
+        .terms("https://example.com/terms")
+        .contact("Support", "help@example.com")
+        .license("MIT", "https://example.com/license")
+        .server("https://api.example.com", "Production")
+        .server("https://test.example.com", "Test")
+        .tag("notes", "All about notes")
+        .docs("https://example.com/docs", "The guide")
+        .sign_in("key", SignIn::header("x-key").description("From support"))
+        .sign_in(
+            "people",
+            SignIn::oauth2("https://example.com/in", "https://example.com/token")
+                .scope("notes:write", "Write notes"),
+        )
+        .webhook::<notes::Place>("place.new", "There is a new place")
+        .edit(|all| all["x-team"] = "notes".into())
+}
+
+#[test]
+fn the_file_says_what_holds_for_the_whole_api() {
+    let file = routes().openapi(&about());
+    let info = &file["info"];
+    assert_eq!(info["description"], "Write notes.");
+    assert_eq!(info["termsOfService"], "https://example.com/terms");
+    assert_eq!(info["contact"]["email"], "help@example.com");
+    assert_eq!(info["license"]["name"], "MIT");
+    assert_eq!(file["servers"][1]["url"], "https://test.example.com");
+    assert_eq!(file["tags"][0]["description"], "All about notes");
+    assert_eq!(file["externalDocs"]["url"], "https://example.com/docs");
+    assert_eq!(file["x-team"], "notes");
+
+    // One of them is enough, and `bearer` is no longer among them.
+    let upload = &file["paths"]["/v1/projects/{project}/notes/file"]["put"];
+    assert_eq!(
+        upload["security"],
+        json!([{ "key": ["notes:write"] }, { "people": ["notes:write"] }])
+    );
+    let ways = &file["components"]["securitySchemes"];
+    assert_eq!(ways["key"]["in"], "header");
+    let flow = &ways["people"]["flows"]["authorizationCode"];
+    assert_eq!(flow["scopes"]["notes:write"], "Write notes");
+    assert_eq!(ways.as_object().unwrap().len(), 2);
+
+    // The app writes a webhook, so it has the shape of an answer.
+    let hook = &file["webhooks"]["place.new"]["post"]["requestBody"];
+    let place = follow(&file, &hook["content"]["application/json"]["schema"]);
+    assert_eq!(place["required"], json!(["city", "floor"]));
+}
+
+#[tokio::test]
+async fn the_file_can_be_yaml() {
+    let routes = files::routes();
+    let file = routes.openapi(&about());
+    let server = connect(routes.serve_openapi("/openapi.yaml", &about(), Access::Public));
+    let reply = call(&server, "GET", "/files/openapi.yaml", &[]).await;
+    assert_eq!(reply.header("content-type"), "application/yaml");
+    let read: Value = serde_yaml::from_str(&reply.body).unwrap();
+    assert_eq!(read, file);
 }
