@@ -197,6 +197,10 @@ fn add_answer(all: &mut Map<String, Value>, answer: &Answer, schemas: &mut Schem
         let mut content = content(make.map(|make| schemas.written(make)));
         add_examples(&mut content, &answer.examples);
         said["content"][kind] = content;
+    } else if let Some(contents) = said.get_mut("content").and_then(Value::as_object_mut) {
+        contents
+            .values_mut()
+            .for_each(|content| add_examples(content, &answer.examples));
     }
 }
 

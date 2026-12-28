@@ -77,7 +77,7 @@ const MAX_BYTES: usize = 5 * 1024 * 1024;
 
 pub fn routes() -> Routes {
     Routes::new("/notes")
-        .post("/", create, Access::needs("notes:write"))
+        .post("/", doc!(create), Access::needs("notes:write"))
         .get("/{id}", show, Access::Public)
         .put("/{id}/picture", add_picture, Access::needs("notes:write"))
 }
@@ -244,15 +244,14 @@ pub struct NewNote {
 }
 
 /// Write a note.
-#[apply(doc_comments)]
+#[api(responses((status = 409, description = "There is a note with this title")))]
 async fn create(db: DbConn, ValidJson(new): ValidJson<NewNote>) -> Result<Json<NoteResponse>> {
     // ...
 }
 
 pub fn routes() -> Routes {
-    let create = doc!(create).error(StatusCode::CONFLICT, "There is a note with this title");
     Routes::new("/notes")
-        .post("/", create, Access::needs("notes:write"))
+        .post("/", doc!(create), Access::needs("notes:write"))
         .tag("notes")
 }
 
@@ -264,9 +263,10 @@ routes.serve_openapi("/openapi.json", &about, Access::Public)
 ```
 
 - `ValidJson`, `ValidForm`, `ValidQuery` and `ValidPath` describe what a route takes.
-- `doc!` around the handler adds what it answers, and the comment above it.
-- After that, each route can say what no type can: other answers, examples, headers, cookies, or that
-  it is deprecated. `OpenApi` does so for the whole API.
+- `doc!` around the handler adds what it answers, and what stands above it: the comment, and in
+  `#[api(…)]` what no type can say, such as other answers, examples, headers, cookies, or that it is
+  deprecated.
+- `OpenApi` holds the same for the whole API.
 - Groups inside each other keep their descriptions.
 - A path that ends with `.yaml` answers in YAML.
 - `Routes::undescribed` lists what is missing, for a test.
@@ -389,6 +389,7 @@ compiler, OpenSSL and `jq`. CI runs the same commands, and also checks that Rust
 ```sh
 docker compose up -d --wait          # the services that the tests talk to
 cargo test --all-features
+cargo test -p dayzero-macros
 DATABASE_URL=postgres://dayzero:dayzero@127.0.0.1:56432/dayzero cargo test -p notes  # the starter app
 cargo fmt --all --check
 cargo clippy --workspace --all-features --all-targets -- -D warnings

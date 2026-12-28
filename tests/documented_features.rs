@@ -103,6 +103,17 @@ fn ci_shows_how_long_the_app_of_the_readme_builds() {
     assert!(!job.contains("cache"), "{job}");
 }
 
+/// dayzero and its macros are written for each other, so an app must not get two that do not fit.
+#[test]
+fn the_macros_have_the_version_of_dayzero() {
+    let manifest: Table = include_str!("../Cargo.toml").parse().unwrap();
+    let macros: Table = include_str!("../macros/Cargo.toml").parse().unwrap();
+    let version = manifest["package"]["version"].as_str().unwrap();
+    assert_eq!(macros["package"]["version"].as_str(), Some(version));
+    let asked = &manifest["dependencies"]["dayzero-macros"]["version"];
+    assert_eq!(asked.as_str(), Some(format!("={version}").as_str()));
+}
+
 /// A copy of the starter has no `../..`. Whoever copies a line gets the version it was written for.
 #[test]
 fn the_readme_and_the_guide_of_the_starter_ask_for_this_version() {

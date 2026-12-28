@@ -39,6 +39,7 @@ jobs:
         env:
           # A test without its service fails, instead of being skipped.
           DAYZERO_TEST_REQUIRE_SERVICES: 1
+      - run: cargo test -p dayzero-macros --locked
       # The starter app, with only the features that it names.
       - run: cargo test -p notes --locked
         env:

@@ -1,6 +1,6 @@
 //! Reading and writing notes, and their pictures.
 
-use dayzero::openapi::{apply, doc_comments};
+use dayzero::openapi::api;
 use dayzero::prelude::*;
 use dayzero::sea_orm::DbConn;
 use dayzero::server::routes::Download;
@@ -13,7 +13,7 @@ use crate::schema::notes::{NewNote, NoteId, NoteResponse};
 /// All notes, page by page.
 ///
 /// The next page is at `cursor`, with the `next_cursor` of the page before.
-#[apply(doc_comments)]
+#[api]
 pub async fn list(
     db: DbConn,
     ValidQuery(params): ValidQuery<CursorParams<i64>>,
@@ -23,14 +23,14 @@ pub async fn list(
 }
 
 /// Write a note.
-#[apply(doc_comments)]
+#[api]
 pub async fn create(db: DbConn, ValidJson(new): ValidJson<NewNote>) -> Result<Json<NoteResponse>> {
     let note = service::notes::create(&db, new.title).await?;
     Ok(Json(note.into()))
 }
 
 /// One note.
-#[apply(doc_comments)]
+#[api]
 pub async fn show(
     db: DbConn,
     ValidPath(NoteId { id }): ValidPath<NoteId>,
@@ -42,7 +42,10 @@ pub async fn show(
 /// Add a picture to a note.
 ///
 /// Its preview comes a moment later.
-#[apply(doc_comments)]
+#[api(
+    form(("picture", File)),
+    responses((status = 404, description = "There is no such note")),
+)]
 pub async fn add_picture(
     db: DbConn,
     files: Storage,
@@ -57,7 +60,7 @@ pub async fn add_picture(
 }
 
 /// The small picture of a note.
-#[apply(doc_comments)]
+#[api]
 pub async fn show_preview(
     files: Storage,
     ValidPath(NoteId { id }): ValidPath<NoteId>,

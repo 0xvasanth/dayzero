@@ -1,6 +1,6 @@
 //! Reading and writing notes, as in the starter.
 
-use dayzero::openapi::{apply, doc_comments};
+use dayzero::openapi::api;
 use dayzero::prelude::*;
 use dayzero::toasty::Db;
 
@@ -13,7 +13,7 @@ pub use crate::handlers::notes::show_preview;
 /// All notes, page by page.
 ///
 /// The next page is at `cursor`, with the `next_cursor` of the page before.
-#[apply(doc_comments)]
+#[api]
 pub async fn list(
     mut db: Db,
     ValidQuery(params): ValidQuery<CursorParams<i64>>,
@@ -23,14 +23,14 @@ pub async fn list(
 }
 
 /// Write a note.
-#[apply(doc_comments)]
+#[api]
 pub async fn create(mut db: Db, ValidJson(new): ValidJson<NewNote>) -> Result<Json<NoteResponse>> {
     let note = service::notes::create(&mut db, new.title).await?;
     Ok(Json(note.into()))
 }
 
 /// One note.
-#[apply(doc_comments)]
+#[api]
 pub async fn show(
     mut db: Db,
     ValidPath(NoteId { id }): ValidPath<NoteId>,
@@ -42,7 +42,10 @@ pub async fn show(
 /// Add a picture to a note.
 ///
 /// Its preview comes a moment later.
-#[apply(doc_comments)]
+#[api(
+    form(("picture", File)),
+    responses((status = 404, description = "There is no such note")),
+)]
 pub async fn add_picture(
     mut db: Db,
     files: Storage,

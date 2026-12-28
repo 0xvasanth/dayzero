@@ -51,8 +51,7 @@
 //!
 //! | About | Where |
 //! | --- | --- |
-//! | One route: other answers, examples, headers, cookies, that it is deprecated | [`Doc`] |
-//! | The comment above a handler, as its summary and description | [`doc_comments`] and [`doc!`](macro@doc) |
+//! | One route: its comment, other answers, examples, headers, cookies, that it is deprecated | [`#[api(…)]`](macro@api) above the handler, or the methods of [`Doc`] |
 //! | The whole API: its servers, contact, license, ways to sign in, webhooks | [`OpenApi`] |
 //! | Anything else that OpenAPI knows | [`Doc::edit`] and [`OpenApi::edit`] |
 //!
@@ -72,7 +71,7 @@
 mod about;
 mod answer;
 mod answer_types;
-mod comments;
+mod attribute;
 mod details;
 mod doc;
 mod document;
@@ -85,13 +84,70 @@ mod sign_in;
 pub use about::OpenApi;
 pub use answer::{Answer, DescribeAnswer};
 #[doc(hidden)]
-pub use comments::Comments;
+pub use attribute::Described;
 pub use doc::{Doc, Documented, doc};
 pub use operation::Operation;
 pub use param::Param;
 pub use sign_in::SignIn;
 
+/// Describe a route above its handler, and leave only [`doc!(handler)`](macro@doc) to the list of
+/// routes.
+///
+/// The first paragraph of the comment is the summary, and the rest the description. Everything in
+/// the attribute is optional:
+///
+/// ```
+/// use dayzero::openapi::{OpenApi, api, doc};
+/// use dayzero::prelude::*;
+/// use serde_json::json;
+///
+/// /// Save a note.
+/// ///
+/// /// The old one is **gone**.
+/// #[api(
+///     tag = "notes",
+///     responses(
+///         (status = 201, body = u64, description = "It is new"),
+///         (status = 409, description = "Somebody else changed it"),
+///     ),
+///     params(("x-request-id", Header, description = "Comes back in the logs")),
+///     example = json!({ "title": "Milk" }),
+/// )]
+/// async fn save() -> Json<u64> { Json(1) }
+///
+/// let routes = Routes::new("/notes").put("/", doc!(save), Access::Public);
+///
+/// let file = routes.openapi(&OpenApi::new("Notes", "1.0.0"));
+/// let save = &file["paths"]["/notes"]["put"];
+/// assert_eq!(save["summary"], "Save a note.");
+/// assert_eq!(save["responses"]["409"]["description"], "Somebody else changed it");
+/// ```
+///
+/// The handler stays a function that a test can call. It takes the same things as the methods of
+/// [`Doc`]:
+///
+/// | Entry | Says |
+/// | --- | --- |
+/// | `summary = "…"`, `description = "…"` | The same as the comment, and wins over it |
+/// | `operation_id = "saveNote"` | [`Doc::id`] |
+/// | `tag = "notes"`, `tags = ["notes", "admin"]` | [`Doc::tag`] |
+/// | `deprecated` | [`Doc::deprecated`] |
+/// | `responses((status = 200, …), …)` | [`Doc::answer`], see below |
+/// | `params(("x-try" = u32, Header, required), ("theme", Cookie))` | [`Doc::param`], with `description` and `example` as well. Without a type, it is a text |
+/// | `form(("picture", File), ("note", Text, optional))` | [`Doc::file`] and [`Doc::text`], for a form that [`Upload`](crate::Upload) reads |
+/// | `request_body(content_type = "text/csv")` | [`Doc::body`], or [`Doc::body_of`] with `content = Order` as well |
+/// | `example = json!(…)`, `examples("short" = json!(…), …)` | [`Doc::example`] |
+/// | `edit = \|operation\| …` | [`Doc::edit`] |
+///
+/// A response has a `status`, as a number or a [`StatusCode`](crate::StatusCode), and can have a
+/// `description`, a `body`, a `content_type`, `headers(("etag", description = "…"))`, an `example`
+/// and `examples(…)`. The body is JSON unless there is a `content_type`. An error without a body has
+/// the one that all errors of dayzero have. With the status that the type of the answer has already,
+/// it adds to that one.
+///
+/// The method, the address and who may call the route stay in the list of routes. The path, the query
+/// and the body come from what checks them, such as [`ValidJson`](crate::ValidJson).
+pub use dayzero_macros::api;
+
 #[doc(inline)]
-pub use crate::{__openapi_doc as doc, __openapi_doc_comments as doc_comments};
-/// Runs a `macro_rules!` macro as an attribute, for [`doc_comments`].
-pub use macro_rules_attribute::apply;
+pub use crate::__openapi_doc as doc;

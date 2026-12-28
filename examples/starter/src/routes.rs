@@ -15,11 +15,7 @@ pub fn all() -> Routes {
         .get("/", doc!(notes::list), Access::Public)
         .post("/", doc!(notes::create), WRITER)
         .get("/{id}", doc!(notes::show), Access::Public)
-        .put(
-            "/{id}/picture",
-            doc!(notes::add_picture).file("picture"),
-            WRITER,
-        )
+        .put("/{id}/picture", doc!(notes::add_picture), WRITER)
         .get("/{id}/preview", doc!(notes::show_preview), Access::Public)
         .tag("notes");
     let users = Routes::new("/users")

@@ -2224,6 +2224,7 @@ dependencies = [
  "clickhouse",
  "crc32c",
  "csv-async",
+ "dayzero-macros",
  "dotenvy",
  "futures",
  "getrandom 0.4.4",
@@ -2238,7 +2239,6 @@ dependencies = [
  "jsonschema",
  "jsonwebtoken",
  "log",
- "macro_rules_attribute",
  "matchit",
  "metrics",
  "metrics-exporter-prometheus",
@@ -2286,6 +2286,15 @@ dependencies = [
  "uuid",
  "validator",
  "zeroize",
+]
+
+[[package]]
+name = "dayzero-macros"
+version = "0.0.4"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -4064,22 +4073,6 @@ dependencies = [
  "serde",
  "windows-sys 0.61.2",
 ]
-
-[[package]]
-name = "macro_rules_attribute"
-version = "0.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b3ae8f6d608c795738406608304d30a2dfbdc8e58e44f7ba43236da5208ded3c"
-dependencies = [
- "macro_rules_attribute-proc_macro",
- "pastey",
-]
-
-[[package]]
-name = "macro_rules_attribute-proc_macro"
-version = "0.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc04a4c58212d57930a24bf47d3fa87485264a3a054e9c10e042eb373573ad3c"
 
 [[package]]
 name = "matchers"

@@ -5,7 +5,7 @@
 mod calls;
 
 use calls::{JSON, call, connect, request, send};
-use dayzero::openapi::{Answer, OpenApi, Param, SignIn, apply, doc, doc_comments};
+use dayzero::openapi::{OpenApi, SignIn, api, doc};
 use dayzero::prelude::*;
 use dayzero::server::routes::{Created, Service};
 use schemars::JsonSchema;
@@ -427,29 +427,32 @@ async fn a_route_can_say_what_its_types_do_not() {
     /// Save a note.
     ///
     /// The old one is **gone**.
-    #[apply(doc_comments)]
+    #[api(
+        operation_id = "saveNote",
+        tags = ["notes", "admin"],
+        deprecated,
+        params(
+            ("x-try" = u32, Header, required),
+            ("theme", Cookie, description = "Colors", example = "dark"),
+        ),
+        examples("short" = json!({ "path": "a" })),
+        responses(
+            (status = 200, headers(("etag", description = "Its version")), example = json!("a")),
+            (status = StatusCode::OK, content_type = "text/csv"),
+            (status = 201, body = u64, description = "It is new"),
+            (status = 409, body = Conflict),
+            (status = 422, description = "The path is taken"),
+        ),
+        edit = |operation| operation["x-cost"] = 5.into(),
+    )]
     async fn save(ValidJson(new): ValidJson<files::New>) -> Json<String> {
         Json(new.path)
     }
-    let save = doc!(save)
-        .id("saveNote")
-        .tag("notes")
-        .tag("admin")
-        .deprecated()
-        .param(Param::header("x-try").shape::<u32>().required())
-        .param(Param::cookie("theme").description("Colors").example("dark"))
-        .example("short", json!({ "path": "a" }))
-        .answers(|answer| {
-            answer
-                .header("etag", "Its version")
-                .example("one", json!("a"))
-        })
-        .answer(Answer::content(StatusCode::OK, "text/csv"))
-        .answer(Answer::json::<u64>(StatusCode::CREATED).description("It is new"))
-        .answer(Answer::json::<Conflict>(StatusCode::CONFLICT))
-        .error(StatusCode::UNPROCESSABLE_ENTITY, "The path is taken");
+    // It is still a function.
+    let new = files::New { path: "a".into() };
+    assert_eq!(save(ValidJson(new)).await.0, "a");
     let routes = Routes::new("/")
-        .put("/", save, Access::Public)
+        .put("/", doc!(save), Access::Public)
         .tag("not this one");
     let file = routes.openapi(&OpenApi::new("Notes", "1"));
     let put = &file["paths"]["/"]["put"];
@@ -458,6 +461,7 @@ async fn a_route_can_say_what_its_types_do_not() {
     assert_eq!(put["operationId"], "saveNote");
     assert_eq!(put["tags"], json!(["notes", "admin"]));
     assert_eq!(put["deprecated"], true);
+    assert_eq!(put["x-cost"], 5);
     let tries = json!({ "type": "integer", "format": "uint32", "minimum": 0 });
     let theme = json!({ "type": "string" });
     assert_eq!(
@@ -483,7 +487,7 @@ async fn a_route_can_say_what_its_types_do_not() {
     let kinds: Vec<_> = ok["content"].as_object().unwrap().keys().collect();
     assert_eq!(kinds, ["application/json", "text/csv"]);
     assert_eq!(
-        ok["content"]["application/json"]["examples"]["one"]["value"],
+        ok["content"]["application/json"]["examples"]["example"]["value"],
         "a"
     );
     assert_eq!(ok["headers"]["etag"]["description"], "Its version");
@@ -499,23 +503,22 @@ async fn a_route_can_say_what_its_types_do_not() {
 
 #[test]
 fn bodies_that_are_not_json_are_described_too() {
+    #[api(form(
+        ("picture", File),
+        ("small", File, optional),
+        ("title", Text),
+        ("note", Text, optional),
+    ))]
     async fn upload(_: Upload) {}
+    #[api(
+        request_body(content_type = "text/csv"),
+        request_body(content = files::New, content_type = "application/xml"),
+    )]
     async fn read(_: Body) {}
     async fn sign_up(ValidForm(_): ValidForm<files::New>) {}
-    let upload = doc(upload)
-        .file("picture")
-        .optional_file("small")
-        .text("title")
-        .optional_text("note");
     let routes = Routes::new("/")
-        .post("/upload", upload, Access::Public)
-        .post(
-            "/read",
-            doc(read)
-                .body("text/csv")
-                .body_of::<files::New>("application/xml"),
-            Access::Public,
-        )
+        .post("/upload", doc!(upload), Access::Public)
+        .post("/read", doc!(read), Access::Public)
         .post("/form", doc(sign_up), Access::Public);
     assert_eq!(routes.undescribed(), [""; 0]);
     let file = routes.openapi(&OpenApi::new("Files", "1"));

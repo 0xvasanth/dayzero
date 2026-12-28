@@ -81,7 +81,7 @@ const WITHOUT_PROVIDER: &[&str] = &[
     "url",
     // Files and requests.
     "csv_async",
-    "macro_rules_attribute",
+    "dayzero_macros",
     "schemars",
     "tokio_util",
     "validator",

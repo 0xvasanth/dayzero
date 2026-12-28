@@ -57,6 +57,15 @@ impl Answer {
         Self::json::<ErrorResponse>(status)
     }
 
+    /// An error of dayzero if `status` is one, and nothing but the status otherwise.
+    #[doc(hidden)]
+    pub fn with_status(status: StatusCode) -> Self {
+        if status.is_client_error() || status.is_server_error() {
+            return Self::error(status);
+        }
+        Self::empty(status)
+    }
+
     /// The content has the shape of a `T`, for a content type that is not JSON.
     pub fn shape<T: JsonSchema>(mut self) -> Self {
         if let Some((_, shape)) = &mut self.content {
@@ -77,7 +86,8 @@ impl Answer {
         self
     }
 
-    /// An example of the content.
+    /// An example of the content. Without content of its own, the answer adds it to the one with the
+    /// same status.
     pub fn example(mut self, name: impl Into<String>, value: Value) -> Self {
         self.examples.insert(name.into(), value);
         self
