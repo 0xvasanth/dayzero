@@ -69,7 +69,8 @@ cargo clippy --all-targets -- -D warnings
 The tests in `tests/notes.rs` start the whole app without a port. Each one gets a new, empty
 database on the same Postgres, and files in a temporary folder. Jobs wait until the test runs them.
 
-If Postgres is somewhere else, the tests also take its address from `DATABASE_URL`.
+They need Redis too, which remembers repeated requests. If Postgres or Redis is somewhere else, the
+tests also take the address from `DATABASE_URL` or `REDIS_URL`.
 
 Clippy also refuses SQL text and the ORM's own transactions. The list is in `clippy.toml`.
 

@@ -390,7 +390,9 @@ compiler, OpenSSL and `jq`. CI runs the same commands, and also checks that Rust
 docker compose up -d --wait          # the services that the tests talk to
 cargo test --all-features
 cargo test -p dayzero-macros
-DATABASE_URL=postgres://dayzero:dayzero@127.0.0.1:56432/dayzero cargo test -p notes  # the starter app
+# The starter app.
+DATABASE_URL=postgres://dayzero:dayzero@127.0.0.1:56432/dayzero \
+  REDIS_URL=redis://127.0.0.1:56379 cargo test -p notes
 cargo fmt --all --check
 cargo clippy --workspace --all-features --all-targets -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --all-features --no-deps
