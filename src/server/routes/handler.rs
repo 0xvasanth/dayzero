@@ -30,6 +30,13 @@ pub trait Handler<S, Args>: Clone + Send + Sync + 'static {
     /// Everything its arguments need.
     fn needs() -> Needs;
 
+    /// What the description of the API says about it.
+    #[doc(hidden)]
+    #[cfg(feature = "openapi")]
+    fn operation(&self) -> crate::server::routes::openapi::Operation {
+        Default::default()
+    }
+
     /// Read the arguments in order, then call the function. The first argument that cannot
     /// be read ends the call.
     fn call(
@@ -95,6 +102,13 @@ macro_rules! handler {
                 let mut needs = Needs::default();
                 $($arg::needs(&mut needs);)*
                 needs
+            }
+
+            #[cfg(feature = "openapi")]
+            fn operation(&self) -> crate::server::routes::openapi::Operation {
+                let mut operation = Default::default();
+                $($arg::describe(&mut operation);)*
+                operation
             }
 
             async fn call(self, from: &mut S, clients: &Clients) -> Result<Fut::Output> {

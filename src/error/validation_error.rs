@@ -46,6 +46,11 @@ use crate::error::ErrorCode;
 /// ).with_param("min", 1);
 /// ```
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(
+    feature = "openapi",
+    derive(schemars::JsonSchema),
+    schemars(description = "A field that breaks a rule")
+)]
 pub struct ValidationError {
     /// Field name that failed validation
     ///
@@ -53,6 +58,7 @@ pub struct ValidationError {
     pub field: String,
 
     /// Error code for this validation failure
+    #[cfg_attr(feature = "openapi", schemars(with = "String"))]
     pub code: ErrorCode,
 
     /// Human-readable error message

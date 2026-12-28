@@ -7,6 +7,11 @@ use crate::types::{CursorParams, PageParams};
 
 /// One page of results, for both kinds of pagination.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "openapi",
+    derive(schemars::JsonSchema),
+    schemars(rename = "PageOf{T}")
+)]
 pub struct Page<T> {
     /// The items on this page.
     pub items: Vec<T>,

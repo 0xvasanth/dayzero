@@ -1,6 +1,6 @@
 [package]
 name = "dayzero"
-version = "0.0.4"
+version = "0.0.5"
 description = "The foundation of a Rust backend: write routes, jobs and database models, and it brings the rest. Every service is a feature."
 edition = "2024"
 rust-version = "1.95"
@@ -26,7 +26,7 @@ full = [
     "auth", "oidc", "crypto",
     "csv", "json",
     "metrics", "otel",
-    "validator",
+    "openapi", "validator",
 ]
 
 # Web frameworks
@@ -83,8 +83,9 @@ otel = [
     "dep:tracing-opentelemetry",
 ]
 
-# Requests and answers
-validator = ["dep:validator"]
+# Requests and answers. What checks a request also describes it.
+openapi = ["dep:dayzero-macros", "dep:schemars"]
+validator = ["openapi", "dep:validator"]
 
 # Checks that keep an app to its own structure, for use as a dev-dependency. Not in `full`.
 arch = ["dep:proc-macro2", "dep:syn", "dep:toml"]
@@ -146,6 +147,7 @@ base16ct = { version = "1", features = ["alloc"], optional = true }
 clickhouse = { version = "0.15", default-features = false, features = ["lz4"], optional = true }
 crc32c = { version = "0.6.4", optional = true }
 csv-async = { version = "1.3", default-features = false, features = ["tokio", "with_serde"], optional = true }
+dayzero-macros = { version = "=0.0.5", path = "macros", optional = true }
 getrandom = { version = "0.4", optional = true }
 hmac = { version = "0.13", optional = true }
 hyper-rustls = { version = "0.27", default-features = false, features = ["aws-lc-rs", "http1", "native-tokio", "tls12"], optional = true }
@@ -160,6 +162,7 @@ rdkafka = { version = "0.40", default-features = false, features = ["libz", "tok
 redis = { version = "1.8", default-features = false, features = ["script", "tokio-rustls-comp"], optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["form", "json", "query", "rustls", "stream"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"], optional = true }
+schemars = { version = "1.2", optional = true }
 sea-orm = { version = "2.0.4", default-features = false, features = ["macros", "runtime-tokio-rustls", "with-chrono", "with-json", "with-uuid"], optional = true }
 sea-orm-migration = { version = "2.0.4", default-features = false, features = ["runtime-tokio-rustls"], optional = true }
 sea-query = { version = "1", default-features = false, features = ["backend-postgres", "derive"], optional = true }
@@ -176,12 +179,14 @@ validator = { version = "0.21", optional = true }
 
 [dev-dependencies]
 axum = { version = "0.8", features = ["ws"] }
+jsonschema = { version = "0.68", default-features = false }
 log = "0.4"
 opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic-messages", "trace"] }
 prost = { version = "0.14", default-features = false }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 # As if another crate in the app had turned this on. Files must arrive packed all the same.
 reqwest = { version = "0.13", default-features = false, features = ["gzip"] }
+schemars = "1.2"
 tempfile = "3"
 tokio = { version = "1", features = ["io-util", "test-util"] }
 tokio-postgres = "0.7"
@@ -200,4 +205,4 @@ missing_docs = "warn"
 all = { level = "warn", priority = -1 }
 
 [workspace]
-members = ["examples/starter"]
+members = ["examples/starter", "macros"]

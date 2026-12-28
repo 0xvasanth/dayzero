@@ -20,6 +20,11 @@ use crate::error::ErrorCode;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
+#[cfg_attr(
+    feature = "openapi",
+    derive(schemars::JsonSchema),
+    schemars(description = "The kind of an error")
+)]
 pub enum ErrorType {
     /// Authentication-related errors (401)
     ///

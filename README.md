@@ -17,7 +17,7 @@ the code below calls the library `notes`. No feature is on by default.
 
 ```toml
 [dependencies]
-dayzero = { version = "0.0.4", features = ["axum", "seaorm", "postgres"] }
+dayzero = { version = "0.0.5", features = ["axum", "seaorm", "postgres"] }
 serde = { version = "1", features = ["derive"] }
 ```
 
@@ -217,7 +217,8 @@ A feature makes something available, and its section in the settings turns it on
 | `metrics` | Metrics in the format of Prometheus, at the address that your app adds with `server::middleware::metrics_routes` | `metrics` |
 | `otel` | Traces, sent with OpenTelemetry | `otel` |
 | **Requests and answers** | | |
-| `validator` | `ValidJson`, which checks a request with the rules of the `validator` crate | |
+| `openapi` | A description of your API for tools such as Swagger, built from the routes | |
+| `validator` | `ValidJson`, `ValidForm`, `ValidQuery` and `ValidPath`, which check a request with the rules of the `validator` crate. Brings `openapi` along | |
 | **All and extra** | | |
 | `full` | All of the above except `kafka-tls` | |
 | `arch` | For `dev-dependencies`: tests that keep an app to its own folder structure | |
@@ -229,6 +230,49 @@ answers in one JSON shape, and the settings `server`, `log` and `jobs`.
 With either ORM, use `dayzero::database::transaction` instead of the ORM's own transactions, because
 their commit hides an ignored error. Copy [`clippy.toml`](examples/starter/clippy.toml) beside your
 `Cargo.toml`, and `cargo clippy -- -D warnings` refuses them, and SQL text as well.
+
+## A description of the API
+
+With the feature `validator`, dayzero writes the OpenAPI document that tools such as Swagger read. It
+comes from the same types that check the requests, so each rule stands in one place:
+
+```rust
+#[derive(Deserialize, JsonSchema, Validate)]
+pub struct NewNote {
+    #[validate(length(min = 1, max = 100))]
+    pub title: String,
+}
+
+/// Write a note.
+#[api(responses((status = 409, description = "There is a note with this title")))]
+async fn create(db: DbConn, ValidJson(new): ValidJson<NewNote>) -> Result<Json<NoteResponse>> {
+    // ...
+}
+
+pub fn routes() -> Routes {
+    Routes::new("/notes")
+        .post("/", doc!(create), Access::needs("notes:write"))
+        .tag("notes")
+}
+
+let about = OpenApi::new("My app", "1.0.0")
+    .server("https://api.example.com", "Production")
+    .sign_in("session", SignIn::cookie("session"));
+let routes = Routes::new("/v1").nest(notes::routes());
+routes.serve_openapi("/openapi.json", &about, Access::Public)
+```
+
+- `ValidJson`, `ValidForm`, `ValidQuery` and `ValidPath` describe what a route takes.
+- `doc!` around the handler adds what it answers, and what stands above it: the comment, and in
+  `#[api(…)]` what no type can say, such as other answers, examples, headers, cookies, or that it is
+  deprecated.
+- `OpenApi` holds the same for the whole API.
+- Groups inside each other keep their descriptions.
+- A path that ends with `.yaml` answers in YAML.
+- `Routes::undescribed` lists what is missing, for a test.
+
+The types need the crates `schemars` and `validator`. The module `dayzero::openapi` has the whole
+example, and what a schema cannot show.
 
 ## Tests
 
@@ -332,7 +376,6 @@ example `Email::new(yours)`. The routes stay the same.
 - Sessions, and signing in with GitHub. Passwords, tokens and OpenID Connect are there.
 - Jobs in the database, and jobs on a schedule.
 - Keeping customers apart in one database.
-- A description of the API for tools such as Swagger.
 - Databases other than Postgres.
 - HTTP/2 and TLS. Put a proxy in front for both.
 - A run of the AWS and Google clients against real accounts. They are tested against local
@@ -346,6 +389,7 @@ compiler, OpenSSL and `jq`. CI runs the same commands, and also checks that Rust
 ```sh
 docker compose up -d --wait          # the services that the tests talk to
 cargo test --all-features
+cargo test -p dayzero-macros
 DATABASE_URL=postgres://dayzero:dayzero@127.0.0.1:56432/dayzero cargo test -p notes  # the starter app
 cargo fmt --all --check
 cargo clippy --workspace --all-features --all-targets -- -D warnings

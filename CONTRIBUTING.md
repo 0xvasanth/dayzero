@@ -3,6 +3,9 @@
 The [README](README.md#working-on-dayzero) has the commands. This page says what goes where in the
 source.
 
+The attribute `#[api(…)]` is in [`macros/`](macros), because Rust wants such a macro in a crate of its
+own. An app gets it through dayzero.
+
 `config/` describes the settings, `clients/` holds the connections to services, `server/` takes the
 requests, and `app/` puts them together.
 
@@ -58,12 +61,13 @@ stops, [`src/clients/close.rs`](src/clients/close.rs) needs one as well.
 ## A release
 
 1. Raise `version` in [`Cargo.toml`](Cargo.toml). `cargo check` takes it over into `Cargo.lock`.
-2. Put the same number into the [README](README.md), and into the
+2. Put the same number into [`macros/Cargo.toml`](macros/Cargo.toml), and beside `dayzero-macros` in
+   [`Cargo.toml`](Cargo.toml). Put it into the [README](README.md) as well, and into the
    [manifest](examples/starter/Cargo.toml) and the [guide](examples/starter/README.md) of the starter
    app. `cargo test --all-features --test documented_features` fails until they agree.
 3. Merge it into `main`. [`release.yml`](.github/workflows/release.yml) runs all checks. If
-   crates.io does not have the version yet, it publishes it, tags the commit and writes a release
-   on GitHub.
+   crates.io does not have the version yet, it publishes `dayzero-macros` and dayzero, tags the
+   commit and writes a release on GitHub.
 
 A published version is final: it can be yanked, but neither changed nor deleted. If a job fails,
 choose "Re-run failed jobs" on GitHub. What is done already is not done twice. If crates.io has the
@@ -77,5 +81,8 @@ There is no token to keep, because crates.io trusts the workflow. An owner sets 
 
 - On GitHub, in the settings of the repository: an environment `release`, which only the branch
   `main` may use. Without that rule, a changed workflow on any branch could publish.
-- On crates.io, in the settings of the crate, under "Trusted Publishing": owner `0xvasanth`,
-  repository `dayzero`, workflow `release.yml`, environment `release`.
+- On crates.io, in the settings of `dayzero` and of `dayzero-macros`, under "Trusted Publishing": owner
+  `0xvasanth`, repository `dayzero`, workflow `release.yml`, environment `release`.
+
+crates.io has these settings only for a crate that is there already. So the very first version of a
+new one needs an owner with a token of their own: `cargo publish -p dayzero-macros`.

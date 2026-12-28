@@ -25,7 +25,7 @@ package=$(cargo metadata --locked --no-deps --format-version 1 |
 features=$(echo "$package" | jq -r '.features | keys[] | select(. != "full")')
 # Lines such as "tokio 1.39.1".
 oldest=$(echo "$package" | jq -r '.dependencies[] | select(.kind == null)
-    | .name + " " + (.req | ltrimstr("^") | split(".") + ["0", "0"] | .[:3] | join("."))')
+    | .name + " " + (.req | ltrimstr("^") | ltrimstr("=") | split(".") + ["0", "0"] | .[:3] | join("."))')
 dayzero=$PWD
 
 app=$(mktemp -d)

@@ -1,37 +1,56 @@
 //! Reading and writing notes, as in the starter.
 
+use dayzero::openapi::api;
 use dayzero::prelude::*;
 use dayzero::toasty::Db;
 
 use super::super::db::service;
 use crate::jobs::preview::{LARGEST_PICTURE, PREVIEW};
-use crate::schema::notes::{NewNote, NoteResponse};
+use crate::schema::notes::{NewNote, NoteId, NoteResponse};
 
 pub use crate::handlers::notes::show_preview;
 
+/// All notes, page by page.
+///
+/// The next page is at `cursor`, with the `next_cursor` of the page before.
+#[api]
 pub async fn list(
     mut db: Db,
-    Query(params): Query<CursorParams<i64>>,
+    ValidQuery(params): ValidQuery<CursorParams<i64>>,
 ) -> Result<Json<Page<NoteResponse>>> {
     let page = service::notes::list(&mut db, &params).await?;
     Ok(Json(page.map(NoteResponse::from)))
 }
 
-pub async fn create(mut db: Db, Json(new): Json<NewNote>) -> Result<Json<NoteResponse>> {
+/// Write a note.
+#[api]
+pub async fn create(mut db: Db, ValidJson(new): ValidJson<NewNote>) -> Result<Json<NoteResponse>> {
     let note = service::notes::create(&mut db, new.title).await?;
     Ok(Json(note.into()))
 }
 
-pub async fn show(mut db: Db, Path(id): Path<i64>) -> Result<Json<NoteResponse>> {
+/// One note.
+#[api]
+pub async fn show(
+    mut db: Db,
+    ValidPath(NoteId { id }): ValidPath<NoteId>,
+) -> Result<Json<NoteResponse>> {
     let note = service::notes::find(&mut db, id).await?;
     Ok(Json(note.into()))
 }
 
+/// Add a picture to a note.
+///
+/// Its preview comes a moment later.
+#[api(
+    form(("picture", File)),
+    responses((status = 404, description = "There is no such note")),
+)]
 pub async fn add_picture(
     mut db: Db,
     files: Storage,
     queue: Queue,
-    Path(id): Path<i64>,
+    ValidPath(NoteId { id }): ValidPath<NoteId>,
     mut form: Upload,
 ) -> Result<()> {
     service::notes::find(&mut db, id).await?;

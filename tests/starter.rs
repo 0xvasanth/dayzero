@@ -11,7 +11,8 @@
     feature = "toasty",
     feature = "postgres",
     feature = "redis",
-    feature = "s3"
+    feature = "s3",
+    feature = "validator"
 ))]
 // Toasty's macro asks for a feature of the app.
 #![allow(unexpected_cfgs)]

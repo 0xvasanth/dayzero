@@ -44,6 +44,8 @@ mod id;
 mod number;
 mod page;
 mod page_params;
+#[cfg(feature = "openapi")]
+mod page_schema;
 mod time;
 
 pub use id::{random_id, random_id_of, time_ordered_id};

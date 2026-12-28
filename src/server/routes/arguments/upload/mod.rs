@@ -5,5 +5,6 @@ mod form;
 mod open;
 mod source;
 
+pub use file::FormField;
 pub use file::FormFile;
-pub use form::{FormField, Upload};
+pub use form::Upload;

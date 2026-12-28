@@ -35,6 +35,11 @@ use crate::Error;
 /// let json = serde_json::to_string_pretty(&response).unwrap();
 /// ```
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "openapi",
+    derive(schemars::JsonSchema),
+    schemars(description = "The answer when a request fails")
+)]
 pub struct ErrorResponse {
     /// The structured error details
     pub error: Error,

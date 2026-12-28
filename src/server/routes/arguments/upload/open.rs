@@ -3,7 +3,8 @@
 use bytes::BytesMut;
 use multer::Field;
 
-use super::form::{FormField, form_error, invalid};
+use super::file::FormField;
+use super::form::{form_error, invalid};
 use crate::Result;
 use crate::server::routes::arguments::body::too_large;
 

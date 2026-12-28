@@ -80,3 +80,25 @@ async fn a_picture_needs_a_note() {
     sent.await.expect_status(404);
     assert_eq!(app.finish_jobs().await.unwrap(), 0);
 }
+
+/// The rules that check a request are the ones that tools such as Swagger show.
+#[tokio::test]
+async fn the_description_shows_the_rules_that_hold() {
+    let app = start().await;
+    let file: Value = app.get("/openapi.json").await.expect_status(200).json();
+    let title = &file["components"]["schemas"]["NewNote"]["properties"]["title"];
+    assert_eq!(
+        (&title["minLength"], &title["maxLength"]),
+        (&json!(1), &json!(100))
+    );
+    // The comment above the handler.
+    assert_eq!(file["paths"]["/notes"]["post"]["summary"], "Write a note.");
+
+    let token = ann(&app).await;
+    for (letters, status) in [(0, 422), (100, 200), (101, 422)] {
+        let new = json!({ "title": "x".repeat(letters) });
+        let answer = app.post("/notes").bearer(&token).json(&new).await;
+        answer.expect_status(status);
+    }
+    app.get("/notes/0").await.expect_status(422);
+}
