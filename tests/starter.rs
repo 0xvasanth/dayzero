@@ -283,6 +283,8 @@ async fn production_is_ready_once_its_bucket_has_a_name() {
     ];
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/starter/config");
     let loader = Loader::new("NOTES").config_dir(folder);
+    // The section of the starter's own.
+    let loader = loader.section::<jobs::preview::Webhooks>("webhooks");
     let settings = loader.environment("production").vars(filled_in);
     let settings = settings.load_config().unwrap();
     let files = S3::connect(settings.storage.as_ref().unwrap(), &settings).await;
