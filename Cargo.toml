@@ -126,7 +126,7 @@ percent-encoding = "2"
 serde_html_form = "0.4"
 sync_wrapper = "1"
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
-tower = { version = "0.5", features = ["util"] }
+tower = { version = "0.5.2", features = ["util"] }
 
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"], optional = true }
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "getrandom", "password-hash", "zeroize"], optional = true }
