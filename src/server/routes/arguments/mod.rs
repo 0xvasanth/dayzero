@@ -16,6 +16,8 @@ mod state;
 mod upload;
 #[cfg(feature = "validator")]
 mod valid_json;
+#[cfg(feature = "validator")]
+mod valid_params;
 
 pub use body::BodyLimit;
 pub use caller::Token;
@@ -32,3 +34,5 @@ pub use state::State;
 pub use upload::{FormField, FormFile, Upload};
 #[cfg(feature = "validator")]
 pub use valid_json::ValidJson;
+#[cfg(feature = "validator")]
+pub use valid_params::{ValidPath, ValidQuery};

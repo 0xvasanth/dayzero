@@ -81,6 +81,7 @@ const WITHOUT_PROVIDER: &[&str] = &[
     "url",
     // Files and requests.
     "csv_async",
+    "schemars",
     "tokio_util",
     "validator",
     // Metrics and traces, in the formats that every tool reads.

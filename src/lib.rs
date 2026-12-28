@@ -72,7 +72,8 @@
 //! | `crypto` | The module `security`: encryption and signatures |
 //! | `csv`, `json` | The modules `csv` and `json`, for large files |
 //! | `metrics`, `otel` | The modules `metrics` and `otel` |
-//! | `validator` | `ValidJson`, which checks a request with the `validator` crate |
+//! | `openapi` | The module [`openapi`]: a description of the API for tools such as Swagger |
+//! | `validator` | `ValidJson`, `ValidQuery` and `ValidPath`, which check a request with the `validator` crate. Brings `openapi` along |
 //! | `full` | All of the above except `kafka-tls` |
 //! | `arch` | `testing::structure`: tests that keep an app to its own folder structure |
 
@@ -138,13 +139,15 @@ pub use server::adapters::Actix;
 #[doc(inline)]
 #[cfg(feature = "axum")]
 pub use server::adapters::Axum;
-#[doc(inline)]
-#[cfg(feature = "validator")]
-pub use server::routes::ValidJson;
+#[cfg(feature = "openapi")]
+pub use server::routes::openapi;
 #[doc(inline)]
 pub use server::routes::{
     Access, Argument, Body, Form, IntoResponse, Json, Path, Query, Request, Response, Routes,
     State, StatusCode, Token, Upload,
 };
+#[doc(inline)]
+#[cfg(feature = "validator")]
+pub use server::routes::{ValidJson, ValidPath, ValidQuery};
 #[cfg(feature = "seaorm")]
 pub use {sea_orm, sea_orm_migration};

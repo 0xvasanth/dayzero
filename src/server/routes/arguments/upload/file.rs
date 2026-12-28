@@ -37,6 +37,21 @@ const HARMLESS: &[&str] = &[
     "video/webm",
 ];
 
+/// One field of a web form, see [`Upload::next`](super::Upload::next).
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum FormField {
+    /// A field with text.
+    Text {
+        /// The name of the field.
+        name: String,
+        /// What was filled in.
+        value: String,
+    },
+    /// A file.
+    File(FormFile),
+}
+
 /// One file of a web form.
 ///
 /// Take it as a whole with [`bytes`](Self::bytes), or as a stream of chunks that arrive while

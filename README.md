@@ -217,7 +217,8 @@ A feature makes something available, and its section in the settings turns it on
 | `metrics` | Metrics in the format of Prometheus, at the address that your app adds with `server::middleware::metrics_routes` | `metrics` |
 | `otel` | Traces, sent with OpenTelemetry | `otel` |
 | **Requests and answers** | | |
-| `validator` | `ValidJson`, which checks a request with the rules of the `validator` crate | |
+| `openapi` | A description of your API for tools such as Swagger, built from the routes | |
+| `validator` | `ValidJson`, `ValidQuery` and `ValidPath`, which check a request with the rules of the `validator` crate. Brings `openapi` along | |
 | **All and extra** | | |
 | `full` | All of the above except `kafka-tls` | |
 | `arch` | For `dev-dependencies`: tests that keep an app to its own folder structure | |
@@ -229,6 +230,37 @@ answers in one JSON shape, and the settings `server`, `log` and `jobs`.
 With either ORM, use `dayzero::database::transaction` instead of the ORM's own transactions, because
 their commit hides an ignored error. Copy [`clippy.toml`](examples/starter/clippy.toml) beside your
 `Cargo.toml`, and `cargo clippy -- -D warnings` refuses them, and SQL text as well.
+
+## A description of the API
+
+With the feature `validator`, dayzero writes the OpenAPI document that tools such as Swagger read. It
+comes from the same types that check the requests, so each rule stands in one place:
+
+```rust
+#[derive(Deserialize, JsonSchema, Validate)]
+pub struct NewNote {
+    #[validate(length(min = 1, max = 100))]
+    pub title: String,
+}
+
+async fn create(db: DbConn, ValidJson(new): ValidJson<NewNote>) -> Result<Json<NoteResponse>> {
+    // ...
+}
+
+pub fn routes() -> Routes {
+    Routes::new("/notes")
+        .post("/", doc(create), Access::needs("notes:write"))
+        .tag("notes")
+}
+
+let routes = Routes::new("/v1").nest(notes::routes());
+routes.serve_openapi("/openapi.json", "My app", "1.0.0", Access::Public)
+```
+
+`ValidJson`, `ValidQuery` and `ValidPath` describe what a route takes, and `doc` around the handler
+adds what it answers. Groups inside each other keep their descriptions. `Routes::undescribed` lists
+what is missing, for a test. The types need the crates `schemars` and `validator`. The module
+`dayzero::openapi` has the whole example, and what a schema cannot show.
 
 ## Tests
 
@@ -332,7 +364,6 @@ example `Email::new(yours)`. The routes stay the same.
 - Sessions, and signing in with GitHub. Passwords, tokens and OpenID Connect are there.
 - Jobs in the database, and jobs on a schedule.
 - Keeping customers apart in one database.
-- A description of the API for tools such as Swagger.
 - Databases other than Postgres.
 - HTTP/2 and TLS. Put a proxy in front for both.
 - A run of the AWS and Google clients against real accounts. They are tested against local

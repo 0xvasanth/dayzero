@@ -54,6 +54,9 @@ pub(super) struct Route {
     pub needs: Needs,
     /// Innermost first.
     pub layers: Vec<Layer>,
+    /// What the description of the API says about it.
+    #[cfg(feature = "openapi")]
+    pub operation: super::openapi::Operation,
 }
 
 /// One line of [`Routes::table`].
@@ -107,6 +110,8 @@ impl Routes {
             no_slash: lacks_slash(&self.base) || lacks_slash(path),
             access,
             needs: H::needs(),
+            #[cfg(feature = "openapi")]
+            operation: handler.operation(),
             handler: erase(handler, |answer: H::Output| Ok(answer.into_response())),
             layers: Vec::new(),
         });

@@ -33,12 +33,19 @@ pub(super) const CANNOT_START: &str = "CANNOT_START";
 /// It is a pointer to its [`ErrorDetails`], so that results stay small.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(transparent)]
+#[cfg_attr(feature = "openapi", derive(schemars::JsonSchema), schemars(inline))]
 pub struct Error(Box<ErrorDetails>);
 
 /// The parts of an [`Error`], in the form that is sent.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "openapi",
+    derive(schemars::JsonSchema),
+    schemars(rename = "Error", description = "Why a request failed")
+)]
 pub struct ErrorDetails {
     /// Machine-readable error code
+    #[cfg_attr(feature = "openapi", schemars(with = "String"))]
     pub code: ErrorCode,
 
     /// Error type category
@@ -59,6 +66,7 @@ pub struct ErrorDetails {
     pub params: Option<HashMap<String, serde_json::Value>>,
 
     /// HTTP status code
+    #[cfg_attr(feature = "openapi", schemars(range(min = 100, max = 999)))]
     pub status: u16,
 
     /// Request correlation ID
@@ -68,6 +76,7 @@ pub struct ErrorDetails {
     pub request_id: Option<String>,
 
     /// Error timestamp
+    #[cfg_attr(feature = "openapi", schemars(with = "String", extend("format" = "date-time")))]
     pub timestamp: Timestamp,
 
     /// Field-level validation errors

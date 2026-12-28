@@ -26,7 +26,7 @@ full = [
     "auth", "oidc", "crypto",
     "csv", "json",
     "metrics", "otel",
-    "validator",
+    "openapi", "validator",
 ]
 
 # Web frameworks
@@ -83,8 +83,9 @@ otel = [
     "dep:tracing-opentelemetry",
 ]
 
-# Requests and answers
-validator = ["dep:validator"]
+# Requests and answers. What checks a request also describes it.
+openapi = ["dep:schemars"]
+validator = ["openapi", "dep:validator"]
 
 # Checks that keep an app to its own structure, for use as a dev-dependency. Not in `full`.
 arch = ["dep:proc-macro2", "dep:syn", "dep:toml"]
@@ -160,6 +161,7 @@ rdkafka = { version = "0.40", default-features = false, features = ["libz", "tok
 redis = { version = "1.8", default-features = false, features = ["script", "tokio-rustls-comp"], optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["form", "json", "query", "rustls", "stream"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"], optional = true }
+schemars = { version = "1.2", optional = true }
 sea-orm = { version = "2.0.4", default-features = false, features = ["macros", "runtime-tokio-rustls", "with-chrono", "with-json", "with-uuid"], optional = true }
 sea-orm-migration = { version = "2.0.4", default-features = false, features = ["runtime-tokio-rustls"], optional = true }
 sea-query = { version = "1", default-features = false, features = ["backend-postgres", "derive"], optional = true }
@@ -176,12 +178,14 @@ validator = { version = "0.21", optional = true }
 
 [dev-dependencies]
 axum = { version = "0.8", features = ["ws"] }
+jsonschema = { version = "0.68", default-features = false }
 log = "0.4"
 opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic-messages", "trace"] }
 prost = { version = "0.14", default-features = false }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 # As if another crate in the app had turned this on. Files must arrive packed all the same.
 reqwest = { version = "0.13", default-features = false, features = ["gzip"] }
+schemars = "1.2"
 tempfile = "3"
 tokio = { version = "1", features = ["io-util", "test-util"] }
 tokio-postgres = "0.7"

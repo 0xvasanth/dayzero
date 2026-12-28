@@ -42,6 +42,9 @@ curl localhost:8080/notes/1/preview
 # All notes, page by page, and the health of every service.
 curl 'localhost:8080/notes?size=10'
 curl localhost:8080/health
+
+# Every route with what it takes and answers, for tools such as Swagger.
+curl localhost:8080/openapi.json
 ```
 
 The first word after the program's name picks what it does. `cargo run -- serve` only takes
@@ -100,7 +103,7 @@ Copy this folder to a place outside of dayzero, and change the copy.
 2. **dayzero in `Cargo.toml`.** `path` leads nowhere from your copy. Take dayzero from crates.io:
 
    ```toml
-   dayzero = { version = "0.0.4", features = ["axum", "postgres", "redis", "seaorm"] }
+   dayzero = { version = "0.0.4", features = ["axum", "postgres", "redis", "seaorm", "validator"] }
    ```
 
 3. **An area of your own.** Do what `notes` does: a table in `src/db/entities/`, a migration with

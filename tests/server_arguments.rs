@@ -260,7 +260,7 @@ async fn functions_at_start_get_the_settings_and_the_stop() {
 async fn valid_json_lists_every_failed_field_and_not_the_values() {
     use validator::Validate;
 
-    #[derive(Deserialize, Validate)]
+    #[derive(Deserialize, schemars::JsonSchema, Validate)]
     struct SignUp {
         #[validate(email)]
         email: String,

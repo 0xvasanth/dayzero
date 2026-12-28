@@ -25,7 +25,7 @@ macro_rules! deref {
 }
 
 #[cfg(feature = "validator")]
-use crate::server::routes::arguments::ValidJson;
+use crate::server::routes::arguments::{ValidJson, ValidPath, ValidQuery};
 
 deref! {
     Extension
@@ -36,4 +36,8 @@ deref! {
     State
     #[cfg(feature = "validator")]
     ValidJson
+    #[cfg(feature = "validator")]
+    ValidPath
+    #[cfg(feature = "validator")]
+    ValidQuery
 }

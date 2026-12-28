@@ -9,7 +9,7 @@ use http::header;
 use multer::{Field, Multipart};
 use tokio::sync::oneshot;
 
-use super::file::FormFile;
+use super::file::{FormField, FormFile};
 use super::open::{Open, Room};
 use super::source::{Flow, HeadersTooLarge, Source};
 use crate::clients::Clients;
@@ -58,24 +58,14 @@ pub struct Upload {
     unread: Option<oneshot::Receiver<Box<Field<'static>>>>,
 }
 
-/// One field of a web form, see [`Upload::next`].
-#[derive(Debug)]
-#[non_exhaustive]
-pub enum FormField {
-    /// A field with text.
-    Text {
-        /// The name of the field.
-        name: String,
-        /// What was filled in.
-        value: String,
-    },
-    /// A file.
-    File(FormFile),
-}
-
 impl Argument<Request> for Upload {
     fn needs(needs: &mut Needs) {
         needs.body::<Self>();
+    }
+
+    #[cfg(feature = "openapi")]
+    fn describe(operation: &mut crate::server::routes::openapi::Operation) {
+        operation.form();
     }
 
     async fn take(request: &mut Request, _: &Clients) -> Result<Self> {

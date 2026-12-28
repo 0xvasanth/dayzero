@@ -1,11 +1,13 @@
 //! What a handler can return beside JSON and text, one file per kind.
 
+mod created;
 mod download;
 mod errors;
 mod headers;
 mod live_events;
 mod redirect;
 
+pub use created::Created;
 pub use download::Download;
 pub(super) use live_events::end_at_stop;
 pub use live_events::{Event, Sse};

@@ -1,0 +1,70 @@
+//! A description of the API for tools such as Swagger, built from the list of routes.
+//!
+//! What a route asks for comes from its checked arguments, [`ValidJson`](crate::ValidJson),
+//! [`ValidQuery`](crate::ValidQuery) and [`ValidPath`](crate::ValidPath). The rules that check a
+//! request are the ones that the description shows, so the two cannot differ. Who may call it comes
+//! from [`Access`](crate::Access), and what it answers from the type that the handler returns, once
+//! [`doc`] is around it.
+//!
+//! The app needs the crates `schemars` and `validator` in its own `Cargo.toml`:
+//! `schemars = "1.2"` and `validator = { version = "0.21", features = ["derive"] }`.
+//!
+#![cfg_attr(feature = "validator", doc = "```")]
+#![cfg_attr(not(feature = "validator"), doc = "```ignore")]
+//! use dayzero::openapi::doc;
+//! use dayzero::prelude::*;
+//! use schemars::JsonSchema;
+//! use serde::{Deserialize, Serialize};
+//! use validator::Validate;
+//!
+//! #[derive(Deserialize, JsonSchema, Validate)]
+//! struct NewNote {
+//!     /// Shown in lists.
+//!     #[validate(length(min = 1, max = 100))]
+//!     title: String,
+//! }
+//!
+//! #[derive(Serialize, JsonSchema)]
+//! struct Note { id: i64, title: String }
+//!
+//! async fn create(ValidJson(new): ValidJson<NewNote>) -> Result<Json<Note>> {
+//!     Ok(Json(Note { id: 1, title: new.title }))
+//! }
+//!
+//! let notes = Routes::new("/notes")
+//!     .post("/", doc(create).summary("Write a note"), Access::needs("notes:write"))
+//!     .tag("notes");
+//! let routes = Routes::new("/v1").nest(notes);
+//!
+//! let file = routes.openapi("Notes", "1.0.0");
+//! assert_eq!(file["paths"]["/v1/notes"]["post"]["summary"], "Write a note");
+//! assert_eq!(file["components"]["schemas"]["NewNote"]["properties"]["title"]["maxLength"], 100);
+//!
+//! // Nothing is missing. In a test, this finds a route that somebody forgot to describe.
+//! assert_eq!(routes.undescribed(), [""; 0]);
+//!
+//! // Or let the app answer with it.
+//! let routes = routes.serve_openapi("/openapi.json", "Notes", "1.0.0", Access::Public);
+//! ```
+//!
+//! # What it does not show
+//!
+//! - The rules `custom`, `must_match`, `exclusive_min` and `exclusive_max` of `validator`. They are
+//!   checked, but the schema does not have them. Say it in the docs of the field.
+//! - A body, a query or a path that is read with `Json`, `Query` or `Path`, because nothing checks
+//!   its rules. [`Routes::undescribed`](crate::Routes::undescribed) lists the first and the last.
+//! - What a layer asks for, such as a header.
+//!
+//! A type of another crate that has no schema, such as a `jiff::Timestamp`, takes
+//! `#[schemars(with = "String")]` on its field.
+
+mod answer;
+mod doc;
+mod document;
+mod operation;
+mod parts;
+mod schemas;
+
+pub use answer::{Answer, DescribeAnswer};
+pub use doc::{Doc, Documented, doc};
+pub use operation::Operation;

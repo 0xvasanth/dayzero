@@ -6,7 +6,7 @@ use dayzero::sea_orm::DbConn;
 use crate::db::service;
 use crate::schema::users::{NewUser, SignedUp};
 
-pub async fn sign_up(db: DbConn, Json(new): Json<NewUser>) -> Result<Json<SignedUp>> {
+pub async fn sign_up(db: DbConn, ValidJson(new): ValidJson<NewUser>) -> Result<Json<SignedUp>> {
     let user = service::users::create(&db, new.name).await?;
     Ok(Json(user.into()))
 }

@@ -43,6 +43,13 @@ pub trait Argument<S>: Sized + Send {
         let _ = needs;
     }
 
+    /// Say what the description of the API shows. Only an argument that checks what it reads does.
+    #[doc(hidden)]
+    #[cfg(feature = "openapi")]
+    fn describe(operation: &mut crate::server::routes::openapi::Operation) {
+        let _ = operation;
+    }
+
     /// Read it from what started the handler, or take it from the app's clients.
     fn take(from: &mut S, clients: &Clients) -> impl Future<Output = Result<Self>> + Send;
 }

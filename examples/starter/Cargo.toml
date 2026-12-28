@@ -7,8 +7,10 @@ publish = false
 
 [dependencies]
 # In a copy of this app, `version = "0.0.4"` takes the place of `path`.
-dayzero = { path = "../..", features = ["axum", "postgres", "redis", "seaorm"] }
+dayzero = { path = "../..", features = ["axum", "postgres", "redis", "seaorm", "validator"] }
+schemars = "1.2"
 serde = { version = "1", features = ["derive"] }
+validator = { version = "0.21", features = ["derive"] }
 
 [dev-dependencies]
 serde_json = "1"
