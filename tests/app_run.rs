@@ -29,9 +29,10 @@ use dayzero::jobs::Attempt;
 use dayzero::queue::MemoryQueue;
 use dayzero::sea_orm::sea_query::Query;
 use dayzero::sea_orm::{ConnectionTrait, DbConn};
-use dayzero::server::adapters::{Server, Serving};
+use dayzero::server::adapters::{Mounted, Server};
 #[cfg(feature = "metrics")]
 use dayzero::server::middleware::metrics_routes;
+use dayzero::server::routes::Service;
 use dayzero::{Axum, prelude::*};
 use program::{Setup, be_the_program};
 use serde_json::Value;
@@ -72,8 +73,6 @@ fn app(name: &str) -> App {
         }
         #[cfg(feature = "sqs")]
         "has a new job" => app.jobs(Jobs::new().on(GREET, greet).on(WAVE, greet)),
-        #[cfg(feature = "actix")]
-        "runs on Actix" => app.server(dayzero::Actix),
         "cannot build its client" => app
             .jobs(Jobs::new().on(GREET, greet))
             .provide(async || Err::<u8, _>(Error::start("the price list is empty"))),
@@ -92,9 +91,8 @@ fn app(name: &str) -> App {
         "has old routes" => app
             .server(Axum.with(old_routes, Access::Public))
             .jobs(Jobs::new().on(GREET, greet)),
-        #[cfg(feature = "actix")]
         "has an address twice" => app
-            .server(dayzero::Actix.with(health_page, Access::Public))
+            .server(Axum.with(health_page, Access::Public))
             .routes(Routes::new("/page").get("/", async || "", Access::Public))
             .jobs(Jobs::new().on(GREET, greet)),
         "wraps its storage" => app.provide(async |inner: Storage| Ok(inner)),
@@ -155,22 +153,19 @@ async fn old_routes() -> Result<axum::Router> {
     Err(std::io::Error::other("old.json is not there"))?
 }
 
-#[cfg(feature = "actix")]
-async fn health_page() -> Result<impl Fn(&mut actix_web::web::ServiceConfig) + Clone + Send> {
-    use actix_web::web::{ServiceConfig, get};
-    Ok(|app: &mut ServiceConfig| {
-        app.route("/page", get().to(async || "native"));
-    })
+async fn health_page() -> Result<axum::Router> {
+    let page = axum::routing::get(async || "native");
+    Ok(axum::Router::new().route("/page", page))
 }
 
-/// Takes the open port, and cannot use it.
+/// A web framework that refuses the routes.
 struct Broken;
 
 impl Server for Broken {
     const NAME: &'static str = "Broken";
 
-    async fn serve(self, _: Serving) -> Result<()> {
-        Err(std::io::Error::other("no more connections"))?
+    async fn mount(self, _: Service, _: &Clients) -> Result<Mounted> {
+        Err(std::io::Error::other("no such route"))?
     }
 }
 
@@ -562,11 +557,7 @@ async fn a_host_that_cannot_be_opened_is_named_with_its_setting() {
 /// those of the health check among them.
 #[tokio::test]
 async fn a_wait_for_requests_that_is_too_long_for_the_clock_has_no_end() {
-    let mut apps = vec!["allows a variable", "only jobs"];
-    if cfg!(feature = "actix") {
-        apps.push("runs on Actix");
-    }
-    for app in apps {
+    for app in ["allows a variable", "only jobs"] {
         let setup = Setup::new(app)
             .var("NOTES_QUEUE_PROVIDER", "memory")
             .var("NOTES_SERVER_HEADER_TIMEOUT_SECS", u64::MAX);
@@ -1128,7 +1119,7 @@ async fn a_web_framework_that_fails_is_named_with_the_cause() {
     for (app, expected) in [
         (
             "has a broken server",
-            "Error: Broken failed: no more connections\n",
+            "Error: Broken failed: no such route\n",
         ),
         (
             "has old routes",
@@ -1146,11 +1137,10 @@ async fn a_web_framework_that_fails_is_named_with_the_cause() {
 /// A release that cannot start must not take a job first, and `check` says so before.
 #[tokio::test]
 async fn native_routes_that_cannot_be_built_show_before_any_job_runs() {
-    let mut apps = vec![("has old routes", "old.json is not there")];
-    if cfg!(feature = "actix") {
-        apps.push(("has an address twice", "two routes have the same address"));
-    }
-    for (app, expected) in apps {
+    for (app, expected) in [
+        ("has old routes", "old.json is not there"),
+        ("has an address twice", "two routes have the same address"),
+    ] {
         let setup = Setup::new(app).var("NOTES_QUEUE_PROVIDER", "memory");
         for words in [&["check"][..], &[]] {
             let ended = setup.run(words).await;

@@ -1,12 +1,11 @@
-//! The test that decides about release 0.1: the starter app gives the same answers on both web
-//! frameworks and both ORMs, and loses no job when a copy of it is killed.
+//! The test that decides about release 0.1: the starter app gives the same answers on both
+//! ORMs, and loses no job when a copy of it is killed.
 //!
 //! Every copy is a program with a port of its own: this one, which runs the app instead of its
 //! tests when a test starts it.
 #![cfg(all(
     unix,
     feature = "axum",
-    feature = "actix",
     feature = "seaorm",
     feature = "toasty",
     feature = "postgres",
@@ -49,7 +48,6 @@ mod starter;
 #[path = "support/starter_toasty/mod.rs"]
 mod starter_toasty;
 
-use dayzero::Actix;
 use dayzero::config::Loader;
 use dayzero::storage::S3;
 use futures::future::join_all;
@@ -73,10 +71,6 @@ fn the_app_can_serve_work_and_check() {
     let app = match variant.orm {
         "toasty" => starter_toasty::app(),
         _ => starter::app(),
-    };
-    let app = match variant.framework {
-        "Actix" => app.server(Actix),
-        _ => app,
     };
     app.run().unwrap();
 }
@@ -121,7 +115,7 @@ const ANSWERS: &[&str] = &[
 ];
 
 #[tokio::test(flavor = "multi_thread")]
-async fn both_frameworks_and_both_orms_give_the_same_answers() {
+async fn both_orms_give_the_same_answers() {
     let all = join_all(Variant::ALL.map(ask_everything)).await;
     let all: Option<Vec<_>> = all.into_iter().collect();
     let Some(all) = all else { return };

@@ -8,19 +8,16 @@ use crate::Result;
 use crate::app::Start;
 use crate::clients::Clients;
 use crate::runtime::HealthCheck;
-use crate::server::adapters::{Server, Serving};
+use crate::server::adapters::{Mounted, Server};
 use crate::server::routes::{CLOSURE, Call, Handler, Needs, Service, erase, short};
 
-/// Runs a framework whose routes are built.
-pub(super) type Serve = Box<dyn FnOnce(Serving) -> BoxFuture<'static, Result<()>> + Send>;
-
-type Prepare = Box<dyn FnOnce(Service, Clients) -> BoxFuture<'static, Result<Serve>> + Send + Sync>;
+type Mount = Box<dyn FnOnce(Service, Clients) -> BoxFuture<'static, Result<Mounted>> + Send + Sync>;
 
 /// The web framework.
 pub(super) struct ChosenServer {
     pub name: &'static str,
     pub needs: Needs,
-    prepare: Prepare,
+    mount: Mount,
 }
 
 impl ChosenServer {
@@ -28,20 +25,16 @@ impl ChosenServer {
         Self {
             name: S::NAME,
             needs: server.needs(),
-            prepare: Box::new(|service, clients| {
-                Box::pin(async move {
-                    let server = server.prepare(&service, &clients).await?;
-                    let serve: Serve = Box::new(|app| Box::pin(server.serve(app)));
-                    Ok(serve)
-                })
+            mount: Box::new(|service, clients| {
+                Box::pin(async move { server.mount(service, &clients).await })
             }),
         }
     }
 
     /// Build the routes that are written in it.
-    pub async fn prepare(self, service: &Service, clients: &Clients) -> Result<Serve> {
-        let prepared = (self.prepare)(service.clone(), clients.clone()).await;
-        prepared.map_err(|error| error.into_start(self.name))
+    pub async fn mount(self, service: &Service, clients: &Clients) -> Result<Mounted> {
+        let mounted = (self.mount)(service.clone(), clients.clone()).await;
+        mounted.map_err(|error| error.into_start(self.name))
     }
 }
 

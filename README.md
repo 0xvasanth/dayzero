@@ -182,7 +182,6 @@ A feature makes something available, and its section in the settings turns it on
 | --- | --- | --- |
 | **Web framework** | | |
 | `axum` | Runs the app on Axum. Routes written directly in Axum can join it | `server` |
-| `actix` | The same on Actix | `server` |
 | **Database** | | |
 | `seaorm` | SeaORM: connection, migrations, transactions. Take it together with `postgres` | `database` |
 | `toasty` | Toasty: the same, also together with `postgres` | `database` |

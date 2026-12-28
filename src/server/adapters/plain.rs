@@ -1,10 +1,9 @@
 //! Running the routes without a web framework.
 
-use tower::ServiceExt;
-
-use crate::server::adapters::connections::offer_connection;
-use crate::server::adapters::{Server, Serving, connections};
-use crate::{Error, Result};
+use crate::Result;
+use crate::clients::Clients;
+use crate::server::adapters::{Mounted, Server};
+use crate::server::routes::Service;
 
 /// A server without a web framework, for a process that only runs jobs and still answers the
 /// addresses of its health and its metrics.
@@ -16,11 +15,7 @@ pub struct Plain;
 impl Server for Plain {
     const NAME: &'static str = "no web framework";
 
-    async fn serve(self, app: Serving) -> Result<()> {
-        let service = app.service.map_request(offer_connection);
-        let timeout = app.config.header_timeout();
-        connections::serve(app.listener, service, &app.shutdown, timeout)
-            .await
-            .map_err(|error| Error::from_service("server", &error, false))
+    async fn mount(self, routes: Service, _: &Clients) -> Result<Mounted> {
+        Ok(Mounted::new(routes))
     }
 }

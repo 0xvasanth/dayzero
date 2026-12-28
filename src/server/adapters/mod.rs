@@ -1,28 +1,30 @@
-//! The web frameworks that open the port. Nothing outside this folder names one.
+//! The web frameworks that the routes run on. Nothing outside this folder names one.
+//!
+//! A framework is one file, which puts the routes into it. Dayzero opens the port, reads the
+//! requests, and stops, in the same way for each.
 
-#[cfg(feature = "actix")]
-pub(crate) mod actix;
 #[cfg(feature = "axum")]
 mod axum;
 mod connections;
-#[cfg(any(feature = "actix", feature = "axum"))]
+#[cfg(feature = "axum")]
 mod native;
 mod plain;
 mod request_body;
 #[cfg(test)]
 mod tests;
 
+use std::convert::Infallible;
+
 use tokio::net::TcpListener;
+use tower::util::BoxCloneSyncService;
 
 use crate::clients::Clients;
 use crate::config::ServerConfig;
 use crate::runtime::Shutdown;
-use crate::server::routes::{Needs, Service};
+use crate::server::routes::{Needs, Request, Response, Service};
+use crate::{Error, Result};
 
-// The docs show these two at the root of the crate, where an app takes them from.
-#[doc(hidden)]
-#[cfg(feature = "actix")]
-pub use self::actix::Actix;
+// The docs show it at the root of the crate, where an app takes them from.
 #[doc(hidden)]
 #[cfg(feature = "axum")]
 pub use self::axum::Axum;
@@ -30,8 +32,27 @@ pub use self::plain::Plain;
 
 /// A web framework that can run the routes of an app.
 ///
-/// `App::server` takes one. The same tests run against each of them, so a route behaves the
-/// same on all.
+/// `App::server` takes one. It only puts the routes into the framework. The port, the time limits,
+/// the stop and WebSockets are the same for all, so another framework is a type like this one:
+///
+/// ```
+/// use dayzero::server::adapters::{Mounted, Server};
+/// use dayzero::server::routes::Service;
+/// use dayzero::{App, Clients, Result};
+/// use tower::ServiceBuilder;
+///
+/// struct Tower;
+///
+/// impl Server for Tower {
+///     const NAME: &'static str = "Tower";
+///
+///     async fn mount(self, routes: Service, _: &Clients) -> Result<Mounted> {
+///         Ok(Mounted::new(ServiceBuilder::new().service(routes)))
+///     }
+/// }
+///
+/// let app = App::new("notes").server(Tower);
+/// ```
 pub trait Server: Sized + Send + Sync + 'static {
     /// Its name, for the log.
     const NAME: &'static str;
@@ -41,31 +62,29 @@ pub trait Server: Sized + Send + Sync + 'static {
         Needs::default()
     }
 
-    /// Build what can still turn out wrong, such as the routes written directly in this framework.
-    /// `App` calls this before it runs the first job, and for the command `check`. Without it,
-    /// [`serve`](Self::serve) does that work.
-    fn prepare(
+    /// Put the routes of the app into this framework, together with those written directly in it.
+    ///
+    /// `App` calls this before it runs the first job, and for the command `check`, so this is the
+    /// place to refuse what is wrong. The connection of a WebSocket is among the extensions of its
+    /// request, which have to reach `routes`.
+    fn mount(
         self,
-        service: &Service,
+        routes: Service,
         clients: &Clients,
-    ) -> impl Future<Output = crate::Result<Self>> + Send {
-        let _ = (service, clients);
-        async { Ok(self) }
-    }
-
-    /// Answer requests until the app stops, and then finish the ones that are open. Background
-    /// tasks and cleanup are left to the caller, see [`Shutdown::run_cleanup`].
-    fn serve(self, app: Serving) -> impl Future<Output = crate::Result<()>> + Send;
+    ) -> impl Future<Output = Result<Mounted>> + Send;
 }
 
-/// What a [`Server`] gets to work with.
+/// The whole app as one Tower service. Dayzero opens the port and hands it every request.
+pub type Mounted = BoxCloneSyncService<Request, Response, Infallible>;
+
+/// An open port, and what answers there.
 ///
 /// `App` makes it. An app that keeps its own `main` can also run a server by itself:
 ///
 #[cfg_attr(feature = "axum", doc = "```no_run")]
 #[cfg_attr(not(feature = "axum"), doc = "```ignore")]
 /// use dayzero::runtime::{Shutdown, ShutdownTimings};
-/// use dayzero::server::adapters::{Server, Serving};
+/// use dayzero::server::adapters::Serving;
 /// use dayzero::{Axum, prelude::*};
 ///
 /// async fn hello() -> &'static str { "hello" }
@@ -79,7 +98,7 @@ pub trait Server: Sized + Send + Sync + 'static {
 /// clients.insert(shutdown.clone());
 /// let service = routes.connect(&clients)?;
 /// let listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?;
-/// Axum.serve(Serving::new(listener, service, shutdown.clone())).await?;
+/// Serving::new(listener, service, shutdown.clone()).run(Axum).await?;
 /// // Waits for WebSockets and other work in the background.
 /// shutdown.run_cleanup().await;
 /// # Ok(())
@@ -110,5 +129,25 @@ impl Serving {
             config: ServerConfig::default(),
             clients: Clients::default(),
         }
+    }
+
+    /// Answer requests on `server` until the app stops, and then finish the ones that are open.
+    /// Background tasks and cleanup are left to the caller, see [`Shutdown::run_cleanup`].
+    pub async fn run(self, server: impl Server) -> Result<()> {
+        let mounted = tokio::select! {
+            biased;
+            mounted = server.mount(self.service.clone(), &self.clients) => mounted?,
+            // The app's own functions build these routes, and may wait for something.
+            () = self.shutdown.triggered() => return Ok(()),
+        };
+        self.answer(mounted).await
+    }
+
+    /// The same with routes that are already in their framework.
+    pub(crate) async fn answer(self, mounted: Mounted) -> Result<()> {
+        let timeout = self.config.header_timeout();
+        connections::serve(self.listener, mounted, &self.shutdown, timeout)
+            .await
+            .map_err(|error| Error::from_service("server", &error, false))
     }
 }

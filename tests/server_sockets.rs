@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use dayzero::prelude::*;
 use dayzero::runtime::{Shutdown, ShutdownTimings};
-use dayzero::server::adapters::{Server as _, Serving};
+use dayzero::server::adapters::Serving;
 use dayzero::server::routes::sockets::{
     RoomSocket, SlowReceiver, SocketConfig, Sockets, WebSocketUpgrade,
 };
@@ -121,7 +121,7 @@ async fn start(config: SocketConfig) -> Server {
     let serving = Serving::new(listener, service, shutdown.clone());
     let stop = shutdown.clone();
     let running = tokio::spawn(async move {
-        let result = Axum.serve(serving).await;
+        let result = serving.run(Axum).await;
         // Waits for the handlers.
         stop.run_cleanup().await;
         result

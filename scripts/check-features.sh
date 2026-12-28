@@ -9,9 +9,9 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-# Features that meet in code: both ORMs on their database, both web frameworks, and the
-# providers of one capability.
-together="seaorm,postgres toasty,postgres seaorm,toasty,postgres axum,actix
+# Features that meet in code: both ORMs on their database, and the providers of one
+# capability.
+together="seaorm,postgres toasty,postgres seaorm,toasty,postgres
     redis,sqs s3,gcs aws-kms,gcp-kms cloudfront,gcp-cdn full"
 
 # A folder of its own, so that this neither empties nor fills the usual one.

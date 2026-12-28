@@ -749,11 +749,7 @@ async fn a_client_that_asks_first_is_not_told_to_send_what_nobody_reads() {
     };
     let routes = Routes::new("/").post("/", ignores, Access::Public);
     let service = routes.connect(&Clients::default()).unwrap();
-    // Actix always asks for the body.
-    let others = Framework::ALL
-        .iter()
-        .filter(|one| format!("{one:?}") != "Actix");
-    for framework in others {
+    for framework in Framework::ALL {
         let server = framework.serve(service.clone()).await;
         let mut client = Client::connect(server.addr).await;
         let head =
@@ -830,12 +826,7 @@ async fn a_connection_can_be_used_again() {
             let head = format!("content-length: {length}\r\nexpect: 100-continue\r\n");
             let head = format!("POST /orders HTTP/1.1\r\nhost: t\r\n{JSON}{head}\r\n");
             client.send(head.as_bytes()).await;
-            let mut answer = client.answer(false).await.status;
-            if then.is_none() && answer == Some(100) {
-                // Actix always wants the body, and refuses it when it arrives.
-                client.send(&vec![b' '; length]).await;
-                answer = client.answer(false).await.status;
-            }
+            let answer = client.answer(false).await.status;
             assert_eq!(answer, Some(first), "{framework:?}, {length}");
             if let Some(then) = then {
                 client.send(br#"{"item":"tea","count":2}"#).await;

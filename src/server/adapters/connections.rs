@@ -10,6 +10,7 @@ use bytes::Bytes;
 use http::{Request, Response};
 use hyper::body::Incoming;
 use hyper::server::conn::http1;
+use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use tokio::net::{TcpListener, TcpStream};
@@ -20,13 +21,13 @@ use tower::{Service, ServiceExt};
 
 use crate::runtime::Shutdown;
 use crate::server::adapters::request_body::RequestBody;
-use crate::server::routes::{BoxError, Io, Peer, Upgrade, is_websocket};
+use crate::server::routes::{Body, BoxError, Io, Peer, Upgrade, is_websocket};
 
 /// Pause after a failed accept, such as when out of file descriptors.
 const ACCEPT_RETRY: Duration = Duration::from_millis(200);
 /// How long to wait for aborted requests to be dropped. They normally go at once; only a
 /// handler that is blocking its thread does not.
-pub(super) const ABORT_WAIT: Duration = Duration::from_secs(1);
+const ABORT_WAIT: Duration = Duration::from_secs(1);
 
 /// Answer requests with `service` until shutdown is triggered, then finish the open ones.
 ///
@@ -52,7 +53,7 @@ pub(super) async fn serve<S, B>(
     header_timeout: Duration,
 ) -> io::Result<()>
 where
-    S: Service<Request<RequestBody>, Response = Response<B>, Error = Infallible>,
+    S: Service<Request<Body>, Response = Response<B>, Error = Infallible>,
     S: Clone + Send + 'static,
     S::Future: Send,
     B: http_body::Body<Data = Bytes, Error: Into<BoxError>> + Send + 'static,
@@ -89,15 +90,20 @@ where
 }
 
 /// Wait for shutdown and then for the drain delay, in which requests are still accepted.
-pub(super) async fn drained(shutdown: &Shutdown) {
+async fn drained(shutdown: &Shutdown) {
     shutdown.triggered().await;
     sleep(shutdown.timings().drain_delay).await;
 }
 
-/// Offer the connection to a handler of dayzero that opens a WebSocket.
-pub(super) fn offer_connection<B>(mut request: Request<B>) -> Request<B> {
+/// Offer the connection to a handler of dayzero that opens a WebSocket. One that is written directly
+/// in a framework still finds it where Hyper has put it. Whoever asks first gets it.
+fn offer_connection<B>(mut request: Request<B>) -> Request<B> {
     if is_websocket(request.headers()) {
+        let native = request.extensions().get::<OnUpgrade>().cloned();
         let io = hyper::upgrade::on(&mut request);
+        if let Some(native) = native {
+            request.extensions_mut().insert(native);
+        }
         request.extensions_mut().insert(Upgrade::new(async move {
             let io = io.await.map_err(io::Error::other)?;
             Ok(Box::new(TokioIo::new(io)) as Io)
@@ -170,14 +176,14 @@ async fn connection<S, B>(
     service: S,
     mut closing: watch::Receiver<bool>,
 ) where
-    S: Service<Request<RequestBody>, Response = Response<B>, Error = Infallible>,
+    S: Service<Request<Body>, Response = Response<B>, Error = Infallible>,
     S: Clone + Send + 'static,
     S::Future: Send,
     B: http_body::Body<Data = Bytes, Error: Into<BoxError>> + Send + 'static,
 {
     let service = service.map_request(move |mut request: Request<Incoming>| {
         request.extensions_mut().insert(Peer(peer));
-        RequestBody::of(request)
+        offer_connection(RequestBody::of(request)).map(Body::new)
     });
     let mut connection = pin!(
         http.serve_connection(TokioIo::new(stream), TowerToHyperService::new(service))

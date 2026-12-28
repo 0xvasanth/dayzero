@@ -20,8 +20,6 @@ pub(crate) struct Upgrade(Arc<Mutex<Option<BoxFuture<'static, io::Result<Io>>>>>
 
 impl Upgrade {
     /// `io` ends when the answer 101 has been sent.
-    // Only the adapters of the web frameworks call it.
-    #[cfg_attr(not(any(feature = "axum", feature = "actix")), allow(dead_code))]
     pub fn new(io: impl Future<Output = io::Result<Io>> + Send + 'static) -> Self {
         Self(Arc::new(Mutex::new(Some(io.boxed()))))
     }
