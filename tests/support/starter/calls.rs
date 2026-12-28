@@ -22,6 +22,9 @@ pub struct Caller {
 pub enum Send<'a> {
     Nothing,
     Json(&'a str),
+    /// The fields of a form without a file.
+    Form(&'a str),
+    Text(&'a str),
     /// A form with a file in the field `picture`.
     Picture(&'a [u8]),
 }
@@ -53,6 +56,14 @@ impl Caller {
                 headers += "content-type: application/json\r\n";
                 text.into()
             }
+            Send::Form(fields) => {
+                headers += "content-type: application/x-www-form-urlencoded\r\n";
+                fields.into()
+            }
+            Send::Text(text) => {
+                headers += "content-type: text/plain\r\n";
+                text.into()
+            }
             Send::Picture(content) => {
                 headers += &format!("content-type: multipart/form-data; boundary={BOUNDARY}\r\n");
                 form(content)
@@ -72,7 +83,7 @@ impl Caller {
         let new = Send::Json(r#"{"title": "Buy milk"}"#);
         let note = self.call(copy, "POST", "/notes", new).await;
         let expected = format!(r#"{{"id":{id},"title":"Buy milk"}}"#);
-        assert_eq!((note.status, note.body), (Some(200), expected));
+        assert_eq!((note.status, note.body), (Some(201), expected));
         let (path, picture) = (format!("/notes/{id}/picture"), "x".repeat(id));
         let sent = self.call(copy, "PUT", &path, Send::Picture(picture.as_bytes()));
         assert_eq!(sent.await.status, Some(200));

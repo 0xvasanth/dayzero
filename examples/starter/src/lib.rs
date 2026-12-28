@@ -14,6 +14,7 @@ pub fn app() -> App {
         .server(Axum)
         .migrations(db::Migrator)
         .caller(handlers::users::who_is_calling)
+        .settings::<jobs::preview::Webhooks>("webhooks")
         .routes(routes::all())
         .jobs(jobs::all())
 }

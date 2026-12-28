@@ -19,6 +19,7 @@ pub fn app() -> App {
         .migrations(db::migrations())
         .models(toasty::models!(Note, User))
         .caller(handlers::users::who_is_calling)
+        .settings::<jobs::preview::Webhooks>("webhooks")
         .routes(routes::all())
         .jobs(jobs::all())
 }

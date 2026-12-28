@@ -11,6 +11,7 @@
     feature = "toasty",
     feature = "postgres",
     feature = "redis",
+    feature = "http",
     feature = "s3",
     feature = "validator"
 ))]
@@ -86,9 +87,9 @@ const ANSWERS: &[&str] = &[
     r#"GET /notes -> 200 {"items":[],"has_more":false}"#,
     "POST /notes -> 401 UNAUTHORIZED: Authentication is required",
     "POST /notes -> 401 UNAUTHORIZED: Authentication is required",
-    r#"POST /notes -> 200 {"id":1,"title":"Buy milk"}"#,
-    r#"POST /notes -> 200 {"id":2,"title":"Zwölf Eier"}"#,
-    r#"POST /notes -> 200 {"id":3,"title":"Bread"}"#,
+    r#"POST /notes -> 201 {"id":1,"title":"Buy milk"}"#,
+    r#"POST /notes -> 201 {"id":2,"title":"Zwölf Eier"}"#,
+    r#"POST /notes -> 201 {"id":3,"title":"Bread"}"#,
     "POST /notes -> 422 VALIDATION_ERROR: missing field `title` at line 1 column 18",
     "POST /notes -> 400 INVALID_FORMAT: EOF while parsing a value at line 1 column 10",
     "POST /notes -> 422 VALIDATION_ERROR: A text has a character that cannot be stored, such as NUL",
@@ -100,14 +101,21 @@ const ANSWERS: &[&str] = &[
     r#"GET /notes?size=2&cursor=32 -> 200 {"items":[{"id":3,"title":"Bread"}],"has_more":false}"#,
     "GET /notes?size=0 -> 422 VALIDATION_ERROR: size must be from 1 to 100",
     "GET /notes?cursor=milk -> 422 VALIDATION_ERROR: cursor is not valid, start again without one",
+    r#"POST /notes/import -> 201 [{"id":4,"title":"Rice"},{"id":5,"title":"Tea"}]"#,
+    "POST /notes/import -> 422 VALIDATION_ERROR: Request validation failed",
+    "GET /notes/1/file -> 200 Buy milk",
+    "GET /notes/99/file -> 404 NOT_FOUND: note not found",
+    "POST /users/form -> 422 VALIDATION_ERROR: Request validation failed",
     "PUT /notes/1/picture -> 401 UNAUTHORIZED: Authentication is required",
     "PUT /notes/99/picture -> 404 NOT_FOUND: note not found",
     "PUT /notes/1/picture -> 415 UNSUPPORTED_MEDIA_TYPE: Expected a request with `Content-Type: multipart/form-data`",
     "PUT /notes/1/picture -> 200",
     "GET /notes/2/preview -> 404 NOT_FOUND: preview not found",
+    "GET /notes/2/thumbnail -> 404 NOT_FOUND: preview not found",
     "DELETE /notes/1 -> 405 METHOD_NOT_ALLOWED: This address does not support the method",
+    "GET / -> 200 This app keeps notes. What it can do is at /openapi.json.",
     "GET /milk -> 404 NOT_FOUND: There is nothing at this address",
-    r#"GET /health -> 200 {"services":{"database":"ok","queue":"ok","storage":"ok"},"status":"ok"}"#,
+    r#"GET /health -> 200 {"services":{"database":"ok","queue":"ok","redis":"ok","storage":"ok"},"status":"ok"}"#,
     r#"GET /health/ready -> 200 {"status":"ready"}"#,
     "GET /notes/1/preview -> 200 PNG, 4 bytes",
 ];
@@ -141,6 +149,7 @@ async fn ask_everything(variant: Variant) -> Option<Vec<(String, Headers)>> {
     let json = Send::Json;
     let milk = r#"{"title": "Buy milk"}"#;
     let picture = Send::Picture(b"\x89PNG");
+    let too_long = format!("Salt\n{}", "x".repeat(101));
 
     let mut answers = Vec::new();
     for (caller, method, path, send) in [
@@ -161,12 +170,19 @@ async fn ask_everything(variant: Variant) -> Option<Vec<(String, Headers)>> {
         (&nobody, "GET", "/notes?size=2&cursor=32", Send::Nothing),
         (&nobody, "GET", "/notes?size=0", Send::Nothing),
         (&nobody, "GET", "/notes?cursor=milk", Send::Nothing),
+        (&ann, "POST", "/notes/import", Send::Text("Rice\n\nTea\n")),
+        (&ann, "POST", "/notes/import", Send::Text(&too_long)),
+        (&nobody, "GET", "/notes/1/file", Send::Nothing),
+        (&nobody, "GET", "/notes/99/file", Send::Nothing),
+        (&nobody, "POST", "/users/form", Send::Form("name=")),
         (&nobody, "PUT", "/notes/1/picture", picture),
         (&ann, "PUT", "/notes/99/picture", picture),
         (&ann, "PUT", "/notes/1/picture", json("{}")),
         (&ann, "PUT", "/notes/1/picture", picture),
         (&nobody, "GET", "/notes/2/preview", Send::Nothing),
+        (&nobody, "GET", "/notes/2/thumbnail", Send::Nothing),
         (&nobody, "DELETE", "/notes/1", Send::Nothing),
+        (&nobody, "GET", "/", Send::Nothing),
         (&nobody, "GET", "/milk", Send::Nothing),
         (&nobody, "GET", "/health", Send::Nothing),
         (&nobody, "GET", "/health/ready", Send::Nothing),
@@ -267,6 +283,8 @@ async fn production_is_ready_once_its_bucket_has_a_name() {
     ];
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/starter/config");
     let loader = Loader::new("NOTES").config_dir(folder);
+    // The section of the starter's own.
+    let loader = loader.section::<jobs::preview::Webhooks>("webhooks");
     let settings = loader.environment("production").vars(filled_in);
     let settings = settings.load_config().unwrap();
     let files = S3::connect(settings.storage.as_ref().unwrap(), &settings).await;

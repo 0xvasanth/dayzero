@@ -6,3 +6,6 @@ redis:
   url: redis://localhost:6379
 queue:
   provider: redis
+# Your own section, which `src/lib.rs` reads. The app calls this address when a preview is ready.
+webhooks:
+  preview_ready: ""

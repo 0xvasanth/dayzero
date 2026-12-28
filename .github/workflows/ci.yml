@@ -44,6 +44,7 @@ jobs:
       - run: cargo test -p notes --locked
         env:
           DATABASE_URL: postgres://dayzero:dayzero@127.0.0.1:56432/dayzero
+          REDIS_URL: redis://127.0.0.1:56379
       - if: failure()
         run: docker compose logs --tail 100
 
