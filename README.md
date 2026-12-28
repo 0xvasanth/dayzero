@@ -77,7 +77,7 @@ const MAX_BYTES: usize = 5 * 1024 * 1024;
 
 pub fn routes() -> Routes {
     Routes::new("/notes")
-        .post("/", doc!(create), Access::needs("notes:write"))
+        .post("/", create, Access::needs("notes:write"))
         .get("/{id}", show, Access::Public)
         .put("/{id}/picture", add_picture, Access::needs("notes:write"))
 }
