@@ -36,6 +36,7 @@ curl localhost:8080/notes -H "authorization: Bearer $TOKEN" \
 curl localhost:8080/notes/1
 
 # Add a picture of yours. A moment later, its preview is there.
+# A text with it, such as `-F caption="Oat milk"`, is part of the preview.
 curl -X PUT localhost:8080/notes/1/picture -H "authorization: Bearer $TOKEN" -F picture=@milk.png
 curl localhost:8080/notes/1/preview
 
@@ -43,8 +44,14 @@ curl localhost:8080/notes/1/preview
 curl 'localhost:8080/notes?size=10'
 curl localhost:8080/health
 
-# Every route with what it takes and answers, for tools such as Swagger.
+# Many notes from a text file, and one note as such a file.
+curl localhost:8080/notes/import -H "authorization: Bearer $TOKEN" \
+  -H 'content-type: text/plain' --data-binary $'Bread\nTea'
+curl localhost:8080/notes/1/file
+
+# Every route with what it takes and answers, for tools such as Swagger. It is there as YAML too.
 curl localhost:8080/openapi.json
+curl localhost:8080/openapi.yaml
 ```
 
 The first word after the program's name picks what it does. `cargo run -- serve` only takes
@@ -91,6 +98,29 @@ in `handlers/users.rs` first has to find the caller. Then `create` in `handlers/
 `NewNote`, lets `db/service/notes.rs` store it, and answers with a `NoteResponse`. Both types are in
 `schema/notes.rs`.
 
+## The description of the API
+
+`/openapi.json` is written from the code. What a type or a rule of `validate` says needs no words of
+yours. The rest stands in `#[api(…)]` above the handler, and `routes.rs` only says `doc!`:
+
+| To say | Look at |
+| --- | --- |
+| The summary, the description and a name for generated clients | `list` in `handlers/notes.rs` |
+| Status 201, examples, and a header of the request | `create` |
+| A body that is not JSON, two groups, and `edit` for everything else | `import` |
+| Headers of an answer, and an error of its own | `save` |
+| A form with a file and an optional text | `add_picture` |
+| An old address that still works | `show_thumbnail` |
+| A web form | `sign_up_with_form` in `handlers/users.rs` |
+| A route that is not part of the API | `welcome` in `routes.rs` |
+| Contact, license, servers, signing in, and the webhook | `about` in `routes.rs` |
+
+Nothing compares what stands in `#[api(…)]` with what the handler does, so change both together.
+
+The webhook is a call that the app makes. Set `NOTES_WEBHOOKS_PREVIEW_READY` to an address of yours,
+and it hears about each new preview. The receiver cannot tell who is calling, so give the address a
+part that nobody can guess.
+
 ## What to change first
 
 Copy this folder to a place outside of dayzero, and change the copy.
@@ -100,10 +130,11 @@ Copy this folder to a place outside of dayzero, and change the copy.
    `tests/notes.rs`. `App::new` also decides about the variables: an app called `shop` reads
    `SHOP_ENV`. If the services ran under the old name, first run `docker compose down -v` where you
    started them. It deletes their data, and Postgres makes the new user only when it starts empty.
+   The texts in `about` in `src/routes.rs` are examples too: the contact, the terms, the license.
 2. **dayzero in `Cargo.toml`.** `path` leads nowhere from your copy. Take dayzero from crates.io:
 
    ```toml
-   dayzero = { version = "0.0.5", features = ["axum", "postgres", "redis", "seaorm", "validator"] }
+   dayzero = { version = "0.0.5", features = ["axum", "http", "postgres", "redis", "seaorm", "validator"] }
    ```
 
 3. **An area of your own.** Do what `notes` does: a table in `src/db/entities/`, a migration with
