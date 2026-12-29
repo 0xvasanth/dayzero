@@ -374,7 +374,6 @@ async fn the_header_timeout_does_not_cut_off_slow_handlers_uploads_or_streams() 
     futures::future::join_all(Framework::ALL.iter().map(|framework| check(*framework))).await;
 }
 
-/// Actix counts on threads of its own, whose clock a test cannot move.
 #[tokio::test]
 async fn an_idle_connection_stays_open_for_75_seconds() {
     /// Move the clock without letting it jump on its own while the network is busy.

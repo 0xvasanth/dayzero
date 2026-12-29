@@ -12,7 +12,7 @@ use hyper::body::Incoming;
 use tokio::runtime::Handle;
 use tokio::time::timeout;
 
-/// How long a client may go on sending what nobody reads. Actix gives it about the same.
+/// How long a client may go on sending what nobody reads.
 const GIVE_UP: Duration = Duration::from_secs(1);
 
 /// The body as it arrives. When a handler drops it early, such as for a 413, the rest is read and

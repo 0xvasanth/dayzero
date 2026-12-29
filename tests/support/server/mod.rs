@@ -30,8 +30,6 @@ pub enum Framework {
     Plain,
     #[cfg(feature = "axum")]
     Axum,
-    #[cfg(feature = "actix")]
-    Actix,
 }
 
 impl Framework {
@@ -40,8 +38,6 @@ impl Framework {
         Self::Plain,
         #[cfg(feature = "axum")]
         Self::Axum,
-        #[cfg(feature = "actix")]
-        Self::Actix,
     ];
 
     /// Start a server that stops without a delay.
@@ -60,8 +56,6 @@ impl Framework {
             Self::Plain => start(Plain, service, timings, change).await,
             #[cfg(feature = "axum")]
             Self::Axum => start(dayzero::Axum, service, timings, change).await,
-            #[cfg(feature = "actix")]
-            Self::Actix => start(dayzero::Actix, service, timings, change).await,
         }
     }
 }
@@ -86,7 +80,7 @@ pub async fn start(
     let shutdown = Shutdown::new(timings);
     let mut serving = Serving::new(listener, service, shutdown.clone());
     change(&mut serving);
-    let task = tokio::spawn(server.serve(serving));
+    let task = tokio::spawn(serving.run(server));
     Running {
         addr,
         shutdown,

@@ -110,8 +110,8 @@ impl App {
         let server = server.unwrap_or_else(|| ChosenServer::new(Plain));
         let (app, framework) = (self.name, server.name);
         // Nor for routes that the framework refuses.
-        let serve = tokio::select! {
-            serve = server.prepare(&ready.service, &ready.clients) => serve?,
+        let mounted = tokio::select! {
+            mounted = server.mount(&ready.service, &ready.clients) => mounted?,
             // The app's own functions build these routes, and may wait for something.
             () = shutdown.triggered() => return Ok(()),
         };
@@ -121,7 +121,7 @@ impl App {
         tracing::info!(app, %address, framework, ?command, "ready");
         let mut serving = Serving::new(listener, ready.service, shutdown);
         (serving.config, serving.clients) = (config.server, ready.clients);
-        let served = serve(serving).await;
+        let served = serving.answer(mounted).await;
         served.map_err(|error| error.into_start(framework))
     }
 }

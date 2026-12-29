@@ -20,7 +20,6 @@ const MAX_LINES: usize = 250;
 /// The library of each provider, ORM and web framework, and the files or folders that may use
 /// it, by name. A folder's name holds for everything in it.
 const LIBRARIES: &[(&str, &[&str])] = &[
-    ("actix_web", &["server/adapters"]),
     ("aws_config", AWS),
     ("aws_credential_types", AWS),
     ("aws_sdk_cloudfront", &["cloudfront"]),
@@ -30,7 +29,7 @@ const LIBRARIES: &[(&str, &[&str])] = &[
     ("aws_sdk_sqs", &["sqs"]),
     ("aws_smithy_runtime_api", AWS),
     ("aws_smithy_types", AWS),
-    ("axum", &["server/adapters"]),
+    ("axum", &["/server/adapters/axum"]),
     ("clickhouse", &["clickhouse"]),
     ("rdkafka", &["kafka"]),
     ("redis", &["redis"]),
@@ -410,6 +409,7 @@ fn a_library_out_of_place_is_found() {
     let axum = "//! A.\n// axum::Router\nfn f() -> axum::Router { axum::Router::new() }";
     check(rule, "server/routes/table.rs", axum, &[3]);
     check(rule, "server/adapters/axum.rs", axum, &[]);
+    check(rule, "server/adapters/connections.rs", axum, &[3]);
     check(rule, "axum.rs", axum, &[3]);
 
     let redis = "//! R.\nuse redis as r;\nfn f(_: r::Client) {}";

@@ -17,7 +17,7 @@
 //! in `jobs_failed_total` of the copy that ran them. If that is one with the command `work`, it takes
 //! no other requests, and still answers at this address on its `server.port`, with the same access
 //! rule and layers. So does every route of yours that asks for [`State<Metrics>`](Metrics), but none
-//! that is written directly in Axum or Actix.
+//! that is written directly in Axum.
 
 use std::{
     fmt,

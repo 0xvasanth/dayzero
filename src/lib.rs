@@ -52,7 +52,7 @@
 //!
 //! | Feature | What it adds |
 //! | --- | --- |
-//! | `axum`, `actix` | `Axum` and `Actix`, for [`App::server`] |
+//! | `axum` | `Axum`, for [`App::server`] |
 //! | `seaorm`, `toasty` | The ORM as `sea_orm` or `toasty`. Each needs `postgres` |
 //! | `postgres` | Postgres for these ORMs |
 //! | `redis` | The module `cache`, and a provider for [`queue`]. Rate limits are then shared by all copies of the app |
@@ -98,12 +98,6 @@ pub mod types;
 
 pub mod prelude;
 
-/// For an app on Actix that keeps its own `main`, and for handlers written directly in Actix.
-#[cfg(feature = "actix")]
-pub mod actix {
-    pub use crate::server::adapters::actix::{inside, service};
-}
-
 pub use app::{App, Start};
 #[cfg(feature = "clickhouse")]
 pub use clients::analytics::clickhouse;
@@ -133,9 +127,6 @@ pub use observability::metrics;
 pub use observability::otel;
 #[cfg(feature = "toasty")]
 pub use sea_query;
-#[doc(inline)]
-#[cfg(feature = "actix")]
-pub use server::adapters::Actix;
 #[doc(inline)]
 #[cfg(feature = "axum")]
 pub use server::adapters::Axum;

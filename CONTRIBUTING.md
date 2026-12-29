@@ -14,10 +14,10 @@ requests, and `app/` puts them together.
 2. **Names in `clients/`.** A folder is named after what it does, such as `storage/`, and a file or
    folder in it after the provider, such as `s3/`. The one exception is `providers/`, for what
    several clients of one provider share.
-3. **Libraries stay behind their name.** Only `server/adapters/` may name Axum or Actix. The library
-   of a provider or an ORM is used only in a file or folder with that name, and an ORM also anywhere
-   in `clients/database/`. Two files are excepted: `lib.rs` passes the ORMs on to the app, and
-   `server/routes/arguments/clients.rs` lists what a handler can ask for.
+3. **Libraries stay behind their name.** The library of a web framework, a provider or an ORM is used
+   only in a file or folder with that name, and an ORM also anywhere in `clients/database/`. Two files
+   are excepted: `lib.rs` passes the ORMs on to the app, and `server/routes/arguments/clients.rs` lists
+   what a handler can ask for.
 4. **`mod.rs` holds the contract,** which is the docs, the public type or trait, and the list of
    files. The work is in the files beside it.
 5. **A file has at most 250 lines,** not counting its `#[cfg(test)] mod tests`. Split it by topic.
@@ -30,6 +30,22 @@ line. It also checks that every file starts with a `//!` line that says what the
 
 Tests of one file sit in that file. `tests/` is for what needs a real service or a running app, and
 for what is tested from outside, as an app uses it.
+
+## Another web framework
+
+It is one file in `server/adapters/` with the name of the framework, such as `axum.rs`, and one
+feature. The file has the type that an app gives to `App::server`, and its `Server`. That takes the
+routes of dayzero, which are a Tower service, and returns what answers all requests, which is one too.
+The port, the time limits, the stop and WebSockets are not its concern: `connections.rs` does them for
+every framework. Routes that are written directly in the framework go through `native.rs`.
+
+These lists name it as well:
+
+- `LIBRARIES` in [`tests/structure.rs`](tests/structure.rs).
+- `Framework` in [`tests/support/server/mod.rs`](tests/support/server/mod.rs), and `check` in
+  [`src/server/adapters/tests.rs`](src/server/adapters/tests.rs). The same tests then run on it.
+- `full` in [`Cargo.toml`](Cargo.toml), and the tables of features in the README and in
+  [`src/lib.rs`](src/lib.rs).
 
 ## A new provider
 

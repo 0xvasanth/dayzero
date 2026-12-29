@@ -25,33 +25,19 @@ pub const LIMIT: Duration = Duration::from_secs(90);
 /// Tells this program which app to run, instead of its tests.
 const APP: &str = "DAYZERO_TEST_STARTER";
 
-/// The web framework and the ORM of one variant of the app.
+/// One variant of the app, which is named after its ORM.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Variant {
-    pub framework: &'static str,
     pub orm: &'static str,
 }
 
 impl Variant {
-    pub const ALL: [Self; 4] = [
-        Self::new("Axum", "seaorm"),
-        Self::new("Actix", "seaorm"),
-        Self::new("Axum", "toasty"),
-        Self::new("Actix", "toasty"),
-    ];
-
-    const fn new(framework: &'static str, orm: &'static str) -> Self {
-        Self { framework, orm }
-    }
+    pub const ALL: [Self; 2] = [Self { orm: "seaorm" }, Self { orm: "toasty" }];
 
     /// The one that this program has to run, if a test started it.
     pub fn asked_for() -> Option<Self> {
         let name = std::env::var(APP).ok()?;
-        Self::ALL.into_iter().find(|known| known.name() == name)
-    }
-
-    fn name(self) -> String {
-        format!("{} {}", self.framework, self.orm)
+        Self::ALL.into_iter().find(|known| known.orm == name)
     }
 }
 
@@ -109,7 +95,7 @@ impl Home {
                 address: SocketAddr::from(([127, 0, 0, 1], port)),
                 log,
             };
-            if copy.is_ready(self.variant).await {
+            if copy.is_ready().await {
                 return copy;
             }
         }
@@ -134,7 +120,7 @@ impl Home {
         program
             .args(command.split_whitespace())
             .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/starter"))
-            .env(APP, self.variant.name())
+            .env(APP, self.variant.orm)
             .env("NOTES_ENV", "development")
             .env("NOTES_DATABASE_URL", &self.db.config.url)
             .env("NOTES_DATABASE_POOL_SIZE", "3")
@@ -174,13 +160,12 @@ pub struct Copy {
 
 impl Copy {
     /// Wait until it has opened its port. `false` if another program was faster to take it.
-    async fn is_ready(&mut self, variant: Variant) -> bool {
+    async fn is_ready(&mut self) -> bool {
         let starts = async {
             loop {
                 let ended = self.program.try_wait().unwrap();
                 let log = self.log();
-                if let Some(line) = log.lines().find(|line| line.contains(r#""ready""#)) {
-                    assert!(line.contains(variant.framework), "{line}");
+                if log.lines().any(|line| line.contains(r#""ready""#)) {
                     return true;
                 }
                 if ended.is_some() {

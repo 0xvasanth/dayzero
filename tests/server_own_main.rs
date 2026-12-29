@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use dayzero::config::{Config, Environment, Loader, ServerConfig};
 use dayzero::runtime::{Shutdown, ShutdownTimings};
-use dayzero::server::adapters::{Plain, Server, Serving};
+use dayzero::server::adapters::{Plain, Serving};
 use dayzero::server::middleware::{ClientIp, Per, RateLimit, rate_limit};
 use dayzero::server::routes::Sse;
 use dayzero::{Clients, prelude::*};
@@ -89,7 +89,7 @@ async fn open_live_events_do_not_hold_up_the_stop() {
     let service = routes.connect(&clients).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let served = tokio::spawn(Plain.serve(Serving::new(listener, service, shutdown.clone())));
+    let served = tokio::spawn(Serving::new(listener, service, shutdown.clone()).run(Plain));
 
     let mut client = TcpStream::connect(address).await.unwrap();
     client

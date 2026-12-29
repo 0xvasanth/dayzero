@@ -97,7 +97,7 @@ impl App {
         let layers = mem::take(&mut self.layers);
         let service = mem::take(&mut self.routes).build(clients, &layers)?;
         match self.server.take() {
-            Some(server) => server.prepare(&service, clients).await.map(drop),
+            Some(server) => server.mount(&service, clients).await.map(drop),
             None => Ok(()),
         }
     }

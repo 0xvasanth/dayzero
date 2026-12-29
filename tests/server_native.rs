@@ -1,5 +1,5 @@
 //! Routes written directly in a web framework, next to those of dayzero.
-#![cfg(all(feature = "axum", feature = "actix"))]
+#![cfg(feature = "axum")]
 
 mod support {
     pub mod server;
@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
+use dayzero::Axum;
 use dayzero::config::{Config, ServerConfig};
 use dayzero::context::RequestId;
 use dayzero::prelude::*;
@@ -18,7 +19,6 @@ use dayzero::server::middleware::{
     ClientIp, IdempotencyConfig, IntoLayer, Layer, Next, Per, idempotency,
 };
 use dayzero::server::routes::{Extension, MatchedRoute, Service};
-use dayzero::{Actix, Axum};
 use futures::{SinkExt, Stream, StreamExt, stream};
 use http::StatusCode;
 use tokio_tungstenite::client_async;
@@ -26,7 +26,7 @@ use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 use tower_http::timeout::TimeoutLayer;
 
 use support::server::wire::{Client, ask, chunked, get};
-use support::server::{Framework, LIMIT, Running, no_delay, start};
+use support::server::{LIMIT, Running, no_delay, start};
 
 #[derive(Clone)]
 struct Greeting(&'static str);
@@ -84,8 +84,7 @@ fn half() -> impl Stream<Item = io::Result<bytes::Bytes>> {
     }))
 }
 
-/// All that this test program logs. Actix runs its handlers on threads of its own, so the lines
-/// of one test cannot be kept apart.
+/// All that this test program logs.
 #[derive(Clone, Default)]
 struct Logs(Arc<Mutex<Vec<u8>>>);
 
@@ -167,96 +166,6 @@ mod on_axum {
     }
 }
 
-mod on_actix {
-    use actix_web::body::BoxBody;
-    use actix_web::dev::{ServiceRequest, ServiceResponse};
-    use actix_web::error::ErrorForbidden;
-    use actix_web::middleware::{Next as ActixNext, from_fn};
-    use actix_web::web::{self, ReqData, ServiceConfig};
-    use actix_web::{HttpRequest, HttpResponse};
-
-    use super::*;
-
-    async fn item(
-        id: web::Path<u64>,
-        caller: ReqData<Caller>,
-        request: ReqData<RequestId>,
-    ) -> String {
-        let current = RequestId::current().unwrap().0;
-        let request = &request.0;
-        format!("{id} for {}, {request} is {current}", caller.id())
-    }
-
-    /// A middleware of Actix that fails instead of answering.
-    async fn refuse(
-        _: ServiceRequest,
-        _: ActixNext<BoxBody>,
-    ) -> std::result::Result<ServiceResponse, actix_web::Error> {
-        Err(ErrorForbidden("refused"))
-    }
-
-    /// Sends the bytes of the connection back, whatever they mean.
-    async fn socket(payload: web::Payload) -> HttpResponse {
-        let mut answer = HttpResponse::SwitchingProtocols();
-        answer.upgrade("websocket").streaming(payload)
-    }
-
-    pub async fn protected() -> Result<impl Fn(&mut ServiceConfig) + Clone + Send + 'static> {
-        Ok(|app: &mut ServiceConfig| {
-            app.route("/native/item/{id}", web::get().to(item)).service(
-                web::resource("/native/small")
-                    .app_data(web::PayloadConfig::new(4))
-                    .post(async |body: String| body),
-            );
-            app.route("/native/socket", web::get().to(socket));
-        })
-    }
-
-    pub async fn public(
-        State(greeting): State<Greeting>,
-    ) -> Result<impl Fn(&mut ServiceConfig) + Clone + Send + 'static> {
-        let connection = async |request: HttpRequest| {
-            let peer = request.peer_addr().unwrap().ip();
-            format!("{peer} at {}", request.match_pattern().unwrap())
-        };
-        let slow = async || {
-            tokio::time::sleep(Duration::from_secs(60)).await;
-            "done"
-        };
-        Ok(move |app: &mut ServiceConfig| {
-            app.route(
-                "/old/greeting",
-                web::get().to(move || async move { greeting.0 }),
-            )
-            .route(
-                "/old/half",
-                web::get().to(async || HttpResponse::Ok().streaming(half())),
-            )
-            .route("/old/echo", web::post().to(async |body: String| body))
-            .route("/old/connection", web::get().to(connection))
-            .route("/old/slow", web::get().to(slow))
-            .service(
-                web::resource("/old/refused")
-                    .get(async || "never seen")
-                    .wrap(from_fn(refuse)),
-            )
-            .route("/notes/{id}", web::get().to(async || "an old note"))
-            .default_service(web::to(async || "never seen"));
-        })
-    }
-
-    pub async fn payments(
-        State(diary): State<Diary>,
-    ) -> Result<impl Fn(&mut ServiceConfig) + Clone + Send + 'static> {
-        let pay = move || diary.clone().pay();
-        Ok(move |app: &mut ServiceConfig| {
-            app.route("/broken", web::get().to(broken))
-                .route("/native", web::get().to(async || "native"))
-                .route("/pay", web::post().to(pay.clone()));
-        })
-    }
-}
-
 async fn who_is_calling(token: Token) -> Result<Option<Caller>> {
     Ok(token.0.map(Caller::new))
 }
@@ -311,14 +220,11 @@ async fn run(server: impl Server) -> Running {
     start(server, app(notes()), no_delay(), add).await
 }
 
-async fn both() -> [(&'static str, Running); 2] {
-    let axum = Axum
+async fn native() -> Running {
+    let server = Axum
         .with(on_axum::protected, Access::SignedIn)
         .with(on_axum::public, Access::Public);
-    let actix = Actix
-        .with(on_actix::protected, Access::SignedIn)
-        .with(on_actix::public, Access::Public);
-    [("Axum", run(axum).await), ("Actix", run(actix).await)]
+    run(server).await
 }
 
 const KEY: &str = "authorization: Bearer ada\r\n";
@@ -403,24 +309,20 @@ async fn native_routes_and_those_of_dayzero_run_in_one_server() {
         ),
         (unfinished(KEY), 503, "", "/native/small"),
     ];
-    for (name, server) in both().await {
-        for (request, status, body, route) in &cases {
-            let shown = String::from_utf8_lossy(request);
-            let shown = format!("{name}: {}", shown.lines().next().unwrap());
-            let mut client = Client::connect(server.addr).await;
-            client.send(request).await;
-            let answer = client.answer(false).await;
-            assert_eq!(answer.status, Some(*status), "{shown}: {answer:?}");
-            assert!(answer.body.contains(body), "{shown}: {answer:?}");
-            assert_eq!(answer.header("x-observed"), Some("id-1"), "{shown}");
-            // Actix names the native route whose address also fits.
-            if name == "Axum" || *body != "imported" {
-                let matched = answer.header("x-route").unwrap_or("-");
-                assert_eq!(matched, *route, "{shown}");
-            }
-        }
-        server.stop().await;
+    let server = native().await;
+    for (request, status, body, route) in &cases {
+        let shown = String::from_utf8_lossy(request);
+        let shown = shown.lines().next().unwrap();
+        let mut client = Client::connect(server.addr).await;
+        client.send(request).await;
+        let answer = client.answer(false).await;
+        assert_eq!(answer.status, Some(*status), "{shown}: {answer:?}");
+        assert!(answer.body.contains(body), "{shown}: {answer:?}");
+        assert_eq!(answer.header("x-observed"), Some("id-1"), "{shown}");
+        let matched = answer.header("x-route").unwrap_or("-");
+        assert_eq!(matched, *route, "{shown}");
     }
+    server.stop().await;
 }
 
 /// The native `GET /notes/{id}` has the address of these routes too.
@@ -434,59 +336,47 @@ async fn an_own_route_behind_a_native_address_knows_what_the_layers_found_out() 
         format!("{} at {}, {id}", caller.id(), address.unwrap())
     }
     let public = Access::Public;
-    let routes = || {
-        Routes::new("/notes")
-            .post("/about", about, Access::SignedIn)
-            .post("/size", async |body: Bytes| body.len().to_string(), public)
-    };
-    for name in ["Axum", "Actix"] {
-        let asked = Arc::new(Mutex::new(0));
-        let mut clients = clients();
-        let count = Arc::clone(&asked);
-        clients.caller(move |token: Token| {
-            *count.lock().unwrap() += 1;
-            async move { Ok(token.0.map(Caller::new)) }
-        });
-        clients.insert(Config {
-            server: ServerConfig {
-                trusted_proxies: 1,
-                body_limit_bytes: 10,
-                ..Default::default()
-            },
+    let routes = Routes::new("/notes")
+        .post("/about", about, Access::SignedIn)
+        .post("/size", async |body: Bytes| body.len().to_string(), public);
+
+    let asked = Arc::new(Mutex::new(0));
+    let mut clients = clients();
+    let count = Arc::clone(&asked);
+    clients.caller(move |token: Token| {
+        *count.lock().unwrap() += 1;
+        async move { Ok(token.0.map(Caller::new)) }
+    });
+    clients.insert(Config {
+        server: ServerConfig {
+            trusted_proxies: 1,
+            body_limit_bytes: 10,
             ..Default::default()
-        });
-        let service = routes().connect(&clients).unwrap();
-        let add = |app: &mut Serving| app.clients = clients;
-        let server = match name {
-            "Axum" => {
-                let server = Axum.with(on_axum::public, public);
-                start(server, service, no_delay(), add).await
-            }
-            _ => {
-                let server = Actix.with(on_actix::public, public);
-                start(server, service, no_delay(), add).await
-            }
-        };
+        },
+        ..Default::default()
+    });
+    let service = routes.connect(&clients).unwrap();
+    let add = |app: &mut Serving| app.clients = clients;
+    let server = Axum.with(on_axum::public, public);
+    let server = start(server, service, no_delay(), add).await;
+    let mut client = Client::connect(server.addr).await;
+    let headers = format!("{KEY}x-forwarded-for: 6.6.6.6, 1.1.1.1\r\nx-request-id: r-1\r\n");
+    client
+        .send(&ask("POST", "/notes/about", &headers, b""))
+        .await;
+    let answer = client.answer(false).await;
+    assert_eq!(answer.body, "ada at 1.1.1.1, r-1");
+    assert_eq!(*asked.lock().unwrap(), 1);
+    for (size, status) in [(10, 200), (11, 413)] {
         let mut client = Client::connect(server.addr).await;
-        let headers = format!("{KEY}x-forwarded-for: 6.6.6.6, 1.1.1.1\r\nx-request-id: r-1\r\n");
-        client
-            .send(&ask("POST", "/notes/about", &headers, b""))
-            .await;
+        let body = vec![b'a'; size];
+        client.send(&chunked("/notes/size", "", &[&body])).await;
         let answer = client.answer(false).await;
-        assert_eq!(answer.body, "ada at 1.1.1.1, r-1", "{name}");
-        assert_eq!(*asked.lock().unwrap(), 1, "{name}");
-        for (size, status) in [(10, 200), (11, 413)] {
-            let mut client = Client::connect(server.addr).await;
-            let body = vec![b'a'; size];
-            client.send(&chunked("/notes/size", "", &[&body])).await;
-            let answer = client.answer(false).await;
-            assert_eq!(answer.status, Some(status), "{name}, {size}: {answer:?}");
-        }
-        server.stop().await;
+        assert_eq!(answer.status, Some(status), "{size}: {answer:?}");
     }
+    server.stop().await;
 }
 
-/// Actix hands a request to a route only once.
 #[tokio::test]
 async fn a_layer_that_calls_a_native_route_again_gets_an_answer() {
     async fn twice(request: Request, next: Next) -> Response {
@@ -499,105 +389,71 @@ async fn a_layer_that_calls_a_native_route_again_gets_an_answer() {
         second.headers_mut().insert("x-first", first);
         second
     }
-    for (name, server, _) in payments(Some(|| twice.into_layer())).await {
-        for path in ["/new", "/native"] {
-            let second = match (name, path) {
-                ("Actix", "/native") => 500,
-                _ => 200,
-            };
-            let mut client = Client::connect(server.addr).await;
-            client.send(&get(path)).await;
-            let answer = tokio::time::timeout(LIMIT, client.answer(false)).await;
-            let answer = answer.unwrap_or_else(|_| panic!("{name}, {path}: no answer"));
-            assert_eq!(answer.status, Some(second), "{name}, {path}");
-            assert_eq!(answer.header("x-first"), Some("200"), "{name}, {path}");
-        }
-        server.stop().await;
+    let (server, _) = payments(Some(|| twice.into_layer())).await;
+    for path in ["/new", "/native"] {
+        let mut client = Client::connect(server.addr).await;
+        client.send(&get(path)).await;
+        let answer = tokio::time::timeout(LIMIT, client.answer(false)).await;
+        let answer = answer.unwrap_or_else(|_| panic!("{path}: no answer"));
+        assert_eq!(answer.status, Some(200), "{path}");
+        assert_eq!(answer.header("x-first"), Some("200"), "{path}");
     }
+    server.stop().await;
 }
 
 #[tokio::test]
 async fn a_native_stream_for_an_old_client_has_no_chunks() {
-    for (name, server) in both().await {
-        let mut client = Client::connect(server.addr).await;
-        client.send(b"GET /old/half HTTP/1.0\r\n\r\n").await;
-        let answer = client.rest().await;
-        let (_, body) = answer.split_once("\r\n\r\n").unwrap();
-        assert_eq!(body, "first half", "{name}");
-        server.stop().await;
-    }
+    let server = native().await;
+    let mut client = Client::connect(server.addr).await;
+    client.send(b"GET /old/half HTTP/1.0\r\n\r\n").await;
+    let answer = client.rest().await;
+    let (_, body) = answer.split_once("\r\n\r\n").unwrap();
+    assert_eq!(body, "first half");
+    server.stop().await;
 }
 
 #[tokio::test]
 async fn a_client_notices_a_native_answer_that_breaks_off() {
-    for (name, server) in both().await {
-        let mut client = Client::connect(server.addr).await;
-        let answer = client.get("/old/half").await;
-        assert_eq!(answer.body, "first half", "{name}");
-        assert!(!answer.complete, "{name}: half an answer looks whole");
-        server.stop().await;
-    }
+    let server = native().await;
+    let mut client = Client::connect(server.addr).await;
+    let answer = client.get("/old/half").await;
+    assert_eq!(answer.body, "first half");
+    assert!(!answer.complete, "half an answer looks whole");
+    server.stop().await;
 }
 
 #[tokio::test]
 async fn a_native_websocket_works_behind_the_access_rule() {
-    for (name, server) in both().await {
-        let stream = tokio::net::TcpStream::connect(server.addr).await.unwrap();
-        let url = format!("ws://{}/native/socket", server.addr);
-        assert!(client_async(&url, stream).await.is_err(), "{name}");
+    let server = native().await;
+    let stream = tokio::net::TcpStream::connect(server.addr).await.unwrap();
+    let url = format!("ws://{}/native/socket", server.addr);
+    assert!(client_async(&url, stream).await.is_err());
 
-        if name == "Axum" {
-            let stream = tokio::net::TcpStream::connect(server.addr).await.unwrap();
-            let mut request = url.into_client_request().unwrap();
-            let key = "Bearer ada".parse().unwrap();
-            request.headers_mut().insert("authorization", key);
-            let (mut socket, response) = client_async(request, stream).await.unwrap();
-            assert_eq!(response.headers()["x-observed"], "id-1");
-            socket.send(Message::text("hi")).await.unwrap();
-            let answer = socket.next().await.unwrap().unwrap();
-            assert_eq!(answer, Message::text("hi"));
-            socket.close(None).await.unwrap();
-        } else {
-            let mut client = Client::connect(server.addr).await;
-            let headers = format!("{KEY}connection: upgrade\r\nupgrade: websocket\r\n");
-            client
-                .send(&ask("GET", "/native/socket", &headers, b""))
-                .await;
-            let answer = client.answer(false).await;
-            assert_eq!(answer.status, Some(101), "{answer:?}");
-            assert_eq!(answer.header("x-observed"), Some("id-1"));
-            client.send(b"any bytes").await;
-            assert!(client.until("any bytes").await);
-        }
-        server.stop().await;
-    }
+    let stream = tokio::net::TcpStream::connect(server.addr).await.unwrap();
+    let mut request = url.into_client_request().unwrap();
+    let key = "Bearer ada".parse().unwrap();
+    request.headers_mut().insert("authorization", key);
+    let (mut socket, response) = client_async(request, stream).await.unwrap();
+    assert_eq!(response.headers()["x-observed"], "id-1");
+    socket.send(Message::text("hi")).await.unwrap();
+    let answer = socket.next().await.unwrap().unwrap();
+    assert_eq!(answer, Message::text("hi"));
+    socket.close(None).await.unwrap();
+    server.stop().await;
 }
 
-/// `payments` on both frameworks, alone or with this layer around them.
-async fn payments(own: Option<fn() -> Layer>) -> [(&'static str, Running, Diary); 2] {
-    let start = async |server: Framework| {
-        let (diary, mut clients) = (Diary::default(), Clients::default());
-        clients.insert(diary.clone());
-        let service = match own {
-            None => notes().connect(&clients),
-            Some(own) => notes().connect_with(&clients, &[own()]),
-        };
-        let (service, add) = (service.unwrap(), |app: &mut Serving| app.clients = clients);
-        let public = Access::Public;
-        let running = match server {
-            Framework::Actix => {
-                let server = Actix.with(on_actix::payments, public);
-                start(server, service, no_delay(), add).await
-            }
-            _ => {
-                let server = Axum.with(on_axum::payments, public);
-                start(server, service, no_delay(), add).await
-            }
-        };
-        (running, diary)
+/// `payments` alone, or with this layer around them.
+async fn payments(own: Option<fn() -> Layer>) -> (Running, Diary) {
+    let (diary, mut clients) = (Diary::default(), Clients::default());
+    clients.insert(diary.clone());
+    let service = match own {
+        None => notes().connect(&clients),
+        Some(own) => notes().connect_with(&clients, &[own()]),
     };
-    let (axum, actix) = (start(Framework::Axum).await, start(Framework::Actix).await);
-    [("Axum", axum.0, axum.1), ("Actix", actix.0, actix.1)]
+    let (service, add) = (service.unwrap(), |app: &mut Serving| app.clients = clients);
+    let server = Axum.with(on_axum::payments, Access::Public);
+    let server = start(server, service, no_delay(), add).await;
+    (server, diary)
 }
 
 #[tokio::test]
@@ -608,25 +464,24 @@ async fn a_panic_in_a_native_route_is_a_500_and_the_log_names_its_request() {
         .with_ansi(false)
         .with_writer(move || writer.clone())
         .init();
-    for (name, server, _) in payments(None).await {
-        let mut client = Client::connect(server.addr).await;
-        let id = format!("panic-on-{name}");
-        let headers = format!("x-request-id: {id}\r\n");
-        client.send(&ask("GET", "/broken", &headers, b"")).await;
-        let answer = client.answer(false).await;
-        assert_eq!(answer.status, Some(500), "{name}: {answer:?}");
-        assert_eq!(answer.header("x-request-id"), Some(&*id), "{name}");
-        assert_eq!(answer.header("x-frame-options"), Some("DENY"), "{name}");
-        assert_eq!(client.get("/new").await.status, Some(200), "{name}");
-        server.stop().await;
+    let (server, _) = payments(None).await;
+    let mut client = Client::connect(server.addr).await;
+    let id = "panic-on-axum";
+    let headers = format!("x-request-id: {id}\r\n");
+    client.send(&ask("GET", "/broken", &headers, b"")).await;
+    let answer = client.answer(false).await;
+    assert_eq!(answer.status, Some(500), "{answer:?}");
+    assert_eq!(answer.header("x-request-id"), Some(id));
+    assert_eq!(answer.header("x-frame-options"), Some("DENY"));
+    assert_eq!(client.get("/new").await.status, Some(200));
+    server.stop().await;
 
-        let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
-        for message in ["before the panic", "request handler panicked"] {
-            let is_wanted = |line: &&str| line.contains(message) && line.contains(&id);
-            let line = text.lines().find(is_wanted);
-            let line = line.unwrap_or_else(|| panic!("{name}, no {message:?} in:\n{text}"));
-            assert!(line.contains(r#"path="/broken""#), "{name}: {line}");
-        }
+    let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    for message in ["before the panic", "request handler panicked"] {
+        let is_wanted = |line: &&str| line.contains(message) && line.contains(id);
+        let line = text.lines().find(is_wanted);
+        let line = line.unwrap_or_else(|| panic!("no {message:?} in:\n{text}"));
+        assert!(line.contains(r#"path="/broken""#), "{line}");
     }
 }
 
@@ -639,30 +494,28 @@ async fn a_native_payment_goes_on_without_its_client_only_if_it_can_be_found_aga
         diary.wait("began").await;
     };
     let once = || idempotency(IdempotencyConfig::default(), Per::client());
-    for (name, server, diary) in payments(Some(once)).await {
-        leave(&server, &diary).await;
-        diary.wait("paid").await;
-        // Its answer is kept a moment later.
-        let answer = loop {
-            let mut client = Client::connect(server.addr).await;
-            client.send(&pay).await;
-            let answer = client.answer(false).await;
-            if answer.status != Some(409) {
-                break answer;
-            }
-        };
-        assert_eq!(answer.body, "paid", "{name}: {answer:?}");
-        assert_eq!(answer.header("idempotent-replayed"), Some("true"), "{name}");
-        assert_eq!(*diary.0.lock().unwrap(), ["began", "paid"], "{name}");
-        server.stop().await;
-    }
+    let (server, diary) = payments(Some(once)).await;
+    leave(&server, &diary).await;
+    diary.wait("paid").await;
+    // Its answer is kept a moment later.
+    let answer = loop {
+        let mut client = Client::connect(server.addr).await;
+        client.send(&pay).await;
+        let answer = client.answer(false).await;
+        if answer.status != Some(409) {
+            break answer;
+        }
+    };
+    assert_eq!(answer.body, "paid", "{answer:?}");
+    assert_eq!(answer.header("idempotent-replayed"), Some("true"));
+    assert_eq!(*diary.0.lock().unwrap(), ["began", "paid"]);
+    server.stop().await;
     // Nobody would ever see the answer.
-    for (name, server, diary) in payments(None).await {
-        leave(&server, &diary).await;
-        diary.wait("dropped").await;
-        assert_eq!(*diary.0.lock().unwrap(), ["began", "dropped"], "{name}");
-        server.stop().await;
-    }
+    let (server, diary) = payments(None).await;
+    leave(&server, &diary).await;
+    diary.wait("dropped").await;
+    assert_eq!(*diary.0.lock().unwrap(), ["began", "dropped"]);
+    server.stop().await;
 }
 
 async fn error_of(server: impl Server, routes: Routes) -> String {
@@ -677,12 +530,9 @@ async fn an_address_that_both_have_stops_the_start() {
     let same = || Routes::new("/old/greeting").post("/", async || "mine", Access::Public);
     let parameter = || Routes::new("/notes").get("/{key}", async || "mine", Access::Public);
     let axum = || Axum.with(on_axum::public, Access::Public);
-    let actix = || Actix.with(on_actix::public, Access::Public);
     for (error, address) in [
         (error_of(axum(), same()).await, "/old/greeting"),
-        (error_of(actix(), same()).await, "/old/greeting"),
         (error_of(axum(), parameter()).await, "/notes/{key}"),
-        (error_of(actix(), parameter()).await, "/notes/{key}"),
     ] {
         assert!(
             error.contains("two routes have the same address"),
@@ -694,63 +544,37 @@ async fn an_address_that_both_have_stops_the_start() {
     // No native route has this one, although it fits many paths.
     let page = || Routes::new("/{page}").get("/", async || "mine", Access::Public);
     let add = |app: &mut Serving| app.clients = clients();
-    let axum = start(axum(), app(page()), no_delay(), add).await;
-    let actix = start(actix(), app(page()), no_delay(), add).await;
-    for server in [axum, actix] {
-        let mut client = Client::connect(server.addr).await;
-        assert_eq!(client.get("/about").await.body, "mine");
-        assert_eq!(client.get("/old/greeting").await.body, "hello");
-        server.stop().await;
-    }
+    let server = start(axum(), app(page()), no_delay(), add).await;
+
+    let mut client = Client::connect(server.addr).await;
+    assert_eq!(client.get("/about").await.body, "mine");
+    assert_eq!(client.get("/old/greeting").await.body, "hello");
+    server.stop().await;
 }
 
 #[tokio::test]
 async fn a_client_that_native_routes_miss_stops_the_start() {
-    let axum = Axum.with(on_axum::public, Access::Public);
-    let actix = Actix.with(on_actix::public, Access::Public);
-    let errors = [
-        start(axum, app(notes()), no_delay(), |_| {})
-            .await
-            .task
-            .await,
-        start(actix, app(notes()), no_delay(), |_| {})
-            .await
-            .task
-            .await,
-    ];
-    for error in errors {
-        let error = error.unwrap().unwrap_err().to_string();
-        assert!(
-            error.contains("`public` asks for `State<Greeting>`"),
-            "{error}"
-        );
-    }
+    let server = Axum.with(on_axum::public, Access::Public);
+    let server = start(server, app(notes()), no_delay(), |_| {}).await;
+    let error = server.task.await.unwrap().unwrap_err().to_string();
+    assert!(
+        error.contains("`public` asks for `State<Greeting>`"),
+        "{error}"
+    );
 }
 
 /// A closure has no name.
 #[tokio::test]
 async fn native_routes_from_a_closure_are_found_by_their_place() {
-    fn broken<T>() -> Result<T> {
-        Err(Error::not_found("old.json"))
-    }
-    let public = Access::Public;
-    let axum = Axum.with(on_axum::public, public);
-    let axum = axum.with(async || broken::<axum::Router>(), public);
-    let actix = Actix.with(on_actix::public, public);
-    let actix = actix.with(
-        async || broken::<fn(&mut actix_web::web::ServiceConfig)>(),
-        public,
-    );
-    for error in [
-        error_of(axum, notes()).await,
-        error_of(actix, notes()).await,
-    ] {
-        let expected = "the native routes of function 2 failed: old.json not found";
-        assert_eq!(error, expected);
-    }
+    let broken = async || Err::<axum::Router, _>(Error::not_found("old.json"));
+    let server = Axum
+        .with(on_axum::public, Access::Public)
+        .with(broken, Access::Public);
+    let expected = "the native routes of function 2 failed: old.json not found";
+    assert_eq!(error_of(server, notes()).await, expected);
 }
 
-/// `App` calls `prepare` first and watches for the stop itself. An app with its own `main` need not.
+/// `App` puts them into the framework first and watches for the stop itself. An app with its own `main` need not.
 #[tokio::test]
 async fn a_stop_ends_a_server_whose_native_routes_are_never_built() {
     async fn never<T>(State(diary): State<Diary>) -> Result<T> {
@@ -766,49 +590,7 @@ async fn a_stop_ends_a_server_whose_native_routes_are_never_built() {
         diary.wait("building").await;
         server.stop().await;
     }
-    type Configure = fn(&mut actix_web::web::ServiceConfig);
     stops(Axum.with(never::<axum::Router>, Access::Public)).await;
-    stops(Actix.with(never::<Configure>, Access::Public)).await;
-}
-
-/// Which kind of runtime the code runs in: the main one here has several threads.
-async fn runtime() -> String {
-    format!("{:?}", tokio::runtime::Handle::current().runtime_flavor())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_actix_app_with_its_own_main_can_add_dayzero() {
-    use actix_web::{App, HttpServer, web};
-
-    let routes = Routes::new("/runtime").get("/", runtime, Access::Public);
-    let service = routes.connect(&Clients::default()).unwrap();
-    let server = HttpServer::new(move || {
-        App::new()
-            .route("/old", web::get().to(runtime))
-            .route(
-                "/inside",
-                web::get().to(async || dayzero::actix::inside(runtime()).await),
-            )
-            .default_service(dayzero::actix::service(&service))
-    });
-    let server = server
-        .workers(1)
-        .disable_signals()
-        .bind("127.0.0.1:0")
-        .unwrap();
-    let address = server.addrs()[0];
-    let server = server.run();
-    let handle = server.handle();
-    let task = tokio::spawn(server);
-
-    let mut client = Client::connect(address).await;
-    assert_ne!(client.get("/old").await.body, "MultiThread");
-    assert_eq!(client.get("/inside").await.body, "MultiThread");
-    assert_eq!(client.get("/runtime").await.body, "MultiThread");
-    assert_eq!(client.get("/nothing").await.status, Some(404));
-    drop(client);
-    handle.stop(true).await;
-    task.await.unwrap().unwrap();
 }
 
 /// Sends parts of a file, of which one is empty. It says how long the whole is, if it knows.
@@ -877,69 +659,11 @@ mod files_on_axum {
     }
 }
 
-mod files_on_actix {
-    use std::pin::Pin;
-    use std::task::{Context, Poll};
-
-    use actix_web::HttpResponse;
-    use actix_web::body::{BodySize, MessageBody};
-    use actix_web::web::{self, ServiceConfig};
-
-    use super::*;
-
-    impl MessageBody for Parts {
-        type Error = io::Error;
-
-        fn size(&self) -> BodySize {
-            self.1.map_or(BodySize::Stream, BodySize::Sized)
-        }
-
-        fn poll_next(
-            mut self: Pin<&mut Self>,
-            _: &mut Context<'_>,
-        ) -> Poll<Option<std::result::Result<Bytes, io::Error>>> {
-            Poll::Ready(self.next())
-        }
-    }
-
-    pub async fn files() -> Result<impl Fn(&mut ServiceConfig) + Clone + Send + 'static> {
-        let file = async |at: web::Path<String>| {
-            let mut response = HttpResponse::Ok();
-            if *at == "range" {
-                response.status(actix_web::http::StatusCode::PARTIAL_CONTENT);
-                response.insert_header(("content-range", "bytes 2-5/100"));
-            }
-            response.body(Parts::file(&at))
-        };
-        // Actix leaves this header out, because it goes by the body.
-        const WRONG: (&str, &str) = ("content-length", "3");
-        let nothing = async || HttpResponse::Ok().insert_header(WRONG).finish();
-        let bytes = async || HttpResponse::Ok().insert_header(WRONG).body("hello");
-        let parts = async || {
-            let mut response = HttpResponse::Ok();
-            response.insert_header(WRONG).body(Parts::file("stream"))
-        };
-        Ok(move |app: &mut ServiceConfig| {
-            app.service(
-                web::resource("/file/{at}")
-                    .route(web::get().to(file))
-                    .route(web::head().to(file)),
-            )
-            .route("/copied/bytes", web::get().to(bytes))
-            .route("/copied/nothing", web::route().to(nothing))
-            .route("/copied/stream", web::get().to(parts));
-        })
-    }
-}
-
-/// `files` on both frameworks, with this layer around them.
-async fn files(layer: Layer) -> [(&'static str, Running); 2] {
-    let service = || notes().connect_with(&Clients::default(), std::slice::from_ref(&layer));
-    let axum = Axum.with(files_on_axum::files, Access::Public);
-    let actix = Actix.with(files_on_actix::files, Access::Public);
-    let axum = start(axum, service().unwrap(), no_delay(), |_| {}).await;
-    let actix = start(actix, service().unwrap(), no_delay(), |_| {}).await;
-    [("Axum", axum), ("Actix", actix)]
+/// `files` with this layer around them.
+async fn files(layer: Layer) -> Running {
+    let service = notes().connect_with(&Clients::default(), &[layer]);
+    let server = Axum.with(files_on_axum::files, Access::Public);
+    start(server, service.unwrap(), no_delay(), |_| {}).await
 }
 
 async fn unchanged(request: Request, next: Next) -> Response {
@@ -949,37 +673,36 @@ async fn unchanged(request: Request, next: Next) -> Response {
 /// Without it, a browser cannot say how long a download still takes.
 #[tokio::test]
 async fn a_native_answer_of_known_length_says_how_long_it_is() {
-    for (name, server) in files(unchanged.into_layer()).await {
-        for (at, status, length, body) in [
-            ("whole", 200, Some("100"), "0123456789".repeat(10)),
-            ("range", 206, Some("4"), "2345".into()),
-            ("stream", 200, None, "0123456789".repeat(2)),
-        ] {
-            let mut client = Client::connect(server.addr).await;
-            for method in ["GET", "HEAD", "GET"] {
-                let is_head = method == "HEAD";
-                let shown = format!("{name}: {method} {at}");
-                let path = format!("/file/{at}");
-                client.send(&ask(method, &path, "", b"")).await;
-                let answer = client.answer(is_head).await;
-                assert_eq!(answer.status, Some(status), "{shown}");
-                assert_eq!(answer.header("content-length"), length, "{shown}");
-                let chunked = answer.header("transfer-encoding").is_some();
-                assert!(
-                    is_head || chunked == length.is_none(),
-                    "{shown}: {answer:?}"
-                );
-                assert!(answer.complete, "{shown}: {answer:?}");
-                let body = if is_head { "" } else { &body };
-                assert_eq!(answer.body, body, "{shown}");
-            }
-        }
-        // It holds less than it said, and the client can tell.
+    let server = files(unchanged.into_layer()).await;
+    for (at, status, length, body) in [
+        ("whole", 200, Some("100"), "0123456789".repeat(10)),
+        ("range", 206, Some("4"), "2345".into()),
+        ("stream", 200, None, "0123456789".repeat(2)),
+    ] {
         let mut client = Client::connect(server.addr).await;
-        let answer = client.get("/file/short").await;
-        assert!(!answer.complete, "{name}: a tenth of a file looks whole");
-        server.stop().await;
+        for method in ["GET", "HEAD", "GET"] {
+            let is_head = method == "HEAD";
+            let shown = format!("{method} {at}");
+            let path = format!("/file/{at}");
+            client.send(&ask(method, &path, "", b"")).await;
+            let answer = client.answer(is_head).await;
+            assert_eq!(answer.status, Some(status), "{shown}");
+            assert_eq!(answer.header("content-length"), length, "{shown}");
+            let chunked = answer.header("transfer-encoding").is_some();
+            assert!(
+                is_head || chunked == length.is_none(),
+                "{shown}: {answer:?}"
+            );
+            assert!(answer.complete, "{shown}: {answer:?}");
+            let body = if is_head { "" } else { &body };
+            assert_eq!(answer.body, body, "{shown}");
+        }
     }
+    // It holds less than it said, and the client can tell.
+    let mut client = Client::connect(server.addr).await;
+    let answer = client.get("/file/short").await;
+    assert!(!answer.complete, "a tenth of a file looks whole");
+    server.stop().await;
 }
 
 /// A wrong length cuts the answer off, or leaves the client waiting.
@@ -990,254 +713,46 @@ async fn a_layer_that_changes_a_native_answer_takes_its_length_away() {
         let response = next.run(request).await;
         response.map(|body| Body::from_stream(quote().chain(body.into_stream()).chain(quote())))
     }
-    for (name, server) in files(quoted.into_layer()).await {
-        for (at, body) in [("whole", "0123456789".repeat(10)), ("range", "2345".into())] {
-            for method in ["GET", "HEAD"] {
-                let is_head = method == "HEAD";
-                let shown = format!("{name}: {method} {at}");
-                let mut client = Client::connect(server.addr).await;
-                client
-                    .send(&ask(method, &format!("/file/{at}"), "", b""))
-                    .await;
-                let answer = client.answer(is_head).await;
-                assert_eq!(answer.header("content-length"), None, "{shown}");
-                assert!(answer.complete, "{shown}");
-                let body = if is_head { "" } else { &*format!("'{body}'") };
-                assert_eq!(answer.body, body, "{shown}");
-            }
+    let server = files(quoted.into_layer()).await;
+    for (at, body) in [("whole", "0123456789".repeat(10)), ("range", "2345".into())] {
+        for method in ["GET", "HEAD"] {
+            let is_head = method == "HEAD";
+            let shown = format!("{method} {at}");
+            let mut client = Client::connect(server.addr).await;
+            client
+                .send(&ask(method, &format!("/file/{at}"), "", b""))
+                .await;
+            let answer = client.answer(is_head).await;
+            assert_eq!(answer.header("content-length"), None, "{shown}");
+            assert!(answer.complete, "{shown}");
+            let body = if is_head { "" } else { &*format!("'{body}'") };
+            assert_eq!(answer.body, body, "{shown}");
         }
-        server.stop().await;
     }
+    server.stop().await;
 
     let gzip = tower_http::compression::CompressionLayer::new().gzip(true);
-    for (name, server) in files(gzip.into_layer()).await {
-        for (at, encoding, length) in [("whole", Some("gzip"), None), ("range", None, Some("4"))] {
-            for method in ["GET", "HEAD"] {
-                let shown = format!("{name}: {method} {at}");
-                let mut client = Client::connect(server.addr).await;
-                let headers = "accept-encoding: gzip\r\n";
-                client
-                    .send(&ask(method, &format!("/file/{at}"), headers, b""))
-                    .await;
-                let answer = client.answer(method == "HEAD").await;
-                assert_eq!(answer.header("content-encoding"), encoding, "{shown}");
-                assert_eq!(answer.header("content-length"), length, "{shown}");
-                assert!(answer.complete, "{shown}");
-            }
+    let server = files(gzip.into_layer()).await;
+    for (at, encoding, length) in [("whole", Some("gzip"), None), ("range", None, Some("4"))] {
+        for method in ["GET", "HEAD"] {
+            let shown = format!("{method} {at}");
+            let mut client = Client::connect(server.addr).await;
+            let headers = "accept-encoding: gzip\r\n";
+            client
+                .send(&ask(method, &format!("/file/{at}"), headers, b""))
+                .await;
+            let answer = client.answer(method == "HEAD").await;
+            assert_eq!(answer.header("content-encoding"), encoding, "{shown}");
+            assert_eq!(answer.header("content-length"), length, "{shown}");
+            assert!(answer.complete, "{shown}");
         }
-        server.stop().await;
-    }
-}
-
-/// Such a route copies the headers of another server, whose body was compressed, and works.
-#[tokio::test]
-async fn a_wrong_length_that_actix_ignores_does_no_harm() {
-    let [_, (_, server)] = files(unchanged.into_layer()).await;
-    for (method, path, length, body) in [
-        ("GET", "/copied/bytes", Some("5"), "hello".to_owned()),
-        ("GET", "/copied/nothing", Some("0"), String::new()),
-        ("GET", "/copied/stream", None, "0123456789".repeat(2)),
-        // Here it is the only thing that says how long the answer to a GET is.
-        ("HEAD", "/copied/nothing", Some("3"), String::new()),
-    ] {
-        let mut client = Client::connect(server.addr).await;
-        client.send(&ask(method, path, "", b"")).await;
-        let answer = client.answer(method == "HEAD").await;
-        assert_eq!(answer.header("content-length"), length, "{method} {path}");
-        assert_eq!(answer.body, body, "{method} {path}");
-        assert!(answer.complete, "{method} {path}");
     }
     server.stop().await;
 }
 
-/// Scopes of Actix that share a prefix. Their guards say which one answers.
-mod scopes {
-    use actix_web::guard::Host;
-    use actix_web::web::{self, ServiceConfig, get, post};
-
-    /// Two tenants, and a route for everybody else.
-    pub fn tenants(app: &mut ServiceConfig) {
-        let of_a = web::scope("")
-            .guard(Host("a.test"))
-            .route("/only-a", get().to(async || "a"))
-            .route("/both", get().to(async || "both, for a"))
-            .service(web::scope("/v").route("/a", get().to(async || "v, for a")));
-        let of_b = web::scope("")
-            .guard(Host("b.test"))
-            .route(
-                "/only-b/{id}",
-                get().to(async |id: web::Path<u8>| id.to_string()),
-            )
-            .route("/only-b", post().to(async |body: String| body))
-            .route("/both", get().to(async || "both, for b"))
-            .service(web::scope("/v").route("/b", get().to(async || "v, for b")));
-        app.service(of_a).service(of_b);
-        app.route("/after", get().to(async || "after"));
-    }
-
-    pub fn others(app: &mut ServiceConfig) {
-        app.route("/open", get().to(async || "open"));
-    }
-}
-
-/// `method path`, from this host, as this caller.
-fn from(host: &str, line: &str, key: &str) -> Vec<u8> {
-    let (method, path) = line.split_once(' ').unwrap();
-    let body: &[u8] = if method == "POST" { b"hi" } else { b"" };
-    let request = String::from_utf8(ask(method, path, key, body)).unwrap();
-    request
-        .replace("host: test", &format!("host: {host}"))
-        .into_bytes()
-}
-
-const HOSTS: [&str; 3] = ["a.test", "b.test", "c.test"];
-
-const TENANTS: [&str; 9] = [
-    "GET /only-a",
-    "GET /only-b/7",
-    "POST /only-b",
-    "GET /both",
-    "GET /v/a",
-    "GET /v/b",
-    "GET /after",
-    "GET /nothing",
-    "GET /v/nothing",
-];
-
+/// Axum asks the native routes and those of dayzero in one table, and only one of them answers.
 #[tokio::test]
-async fn guards_choose_between_native_scopes_as_in_plain_actix() {
-    use actix_web::{App, HttpServer};
-
-    let plain = HttpServer::new(|| App::new().configure(scopes::tenants));
-    let plain = plain
-        .workers(1)
-        .disable_signals()
-        .bind("127.0.0.1:0")
-        .unwrap();
-    let address = plain.addrs()[0];
-    let plain = plain.run();
-    let handle = plain.handle();
-    let task = tokio::spawn(plain);
-
-    let configure = async || Ok(scopes::tenants);
-    let server = run(Actix.with(configure, Access::Public)).await;
-    let mut routes = Vec::new();
-    for host in HOSTS {
-        for line in TENANTS {
-            let request = from(host, line, "");
-            let mut client = Client::connect(address).await;
-            client.send(&request).await;
-            let wanted = client.answer(false).await;
-            let mut client = Client::connect(server.addr).await;
-            client.send(&request).await;
-            let answer = client.answer(false).await;
-            assert_eq!(answer.status, wanted.status, "{host}: {line}");
-            assert_eq!(answer.header("x-observed"), Some("id-1"), "{host}: {line}");
-            if wanted.status == Some(200) {
-                assert_eq!(answer.body, wanted.body, "{host}: {line}");
-                let route = answer.header("x-route").unwrap_or("-").to_owned();
-                routes.push(format!("{host} {route}"));
-            }
-        }
-    }
-    // The metrics count each of them under its own name.
-    assert_eq!(
-        routes,
-        [
-            "a.test /only-a",
-            "a.test /both",
-            "a.test /v/a",
-            "b.test /only-b/{id}",
-            "b.test /only-b",
-            "b.test /both",
-            "b.test /v/b",
-            "c.test /after",
-        ]
-    );
-    server.stop().await;
-    handle.stop(true).await;
-    task.await.unwrap().unwrap();
-}
-
-#[tokio::test]
-async fn the_access_rule_goes_for_every_native_scope_and_for_no_other_route() {
-    let tenants = async || Ok(scopes::tenants);
-    let others = async || Ok(scopes::others);
-    let server = Actix
-        .with(tenants, Access::SignedIn)
-        .with(others, Access::Public);
-    let routes = notes().get("/v/new", async || "own", Access::Public).get(
-        "/v/mine",
-        async || "mine",
-        Access::SignedIn,
-    );
-    let add = |app: &mut Serving| app.clients = clients();
-    let server = start(server, app(routes), no_delay(), add).await;
-    for host in HOSTS {
-        for (line, open) in TENANTS.map(|line| (line, false)).into_iter().chain([
-            ("GET /v/mine", false),
-            ("GET /v/new", true),
-            ("GET /new", true),
-            ("GET /open", true),
-        ]) {
-            let mut client = Client::connect(server.addr).await;
-            client.send(&from(host, line, "")).await;
-            let answer = client.answer(false).await;
-            let status = if open { 200 } else { 401 };
-            assert_eq!(answer.status, Some(status), "{host}: {line}");
-            assert_eq!(answer.header("x-observed"), Some("id-1"), "{host}: {line}");
-        }
-    }
-    let signed_in = [
-        ("b.test", "GET /only-b/7", 200),
-        ("b.test", "GET /only-a", 404),
-        ("b.test", "GET /v/mine", 200),
-        ("c.test", "GET /only-b/7", 404),
-        ("c.test", "GET /nothing", 404),
-    ];
-    for (host, line, status) in signed_in {
-        let mut client = Client::connect(server.addr).await;
-        client.send(&from(host, line, KEY)).await;
-        let answer = client.answer(false).await;
-        assert_eq!(answer.status, Some(status), "{host}: {line}");
-    }
-    server.stop().await;
-}
-
-/// The start check cannot see such a native route. The rule of each one must still be its own.
-#[tokio::test]
-async fn an_own_route_comes_before_a_native_one_that_a_guard_hides() {
-    let tenants = async || Ok(scopes::tenants);
-    let routes = notes().get("/v/b", async || "own", Access::Public).get(
-        "/only-b/{id}",
-        async || "own",
-        Access::SignedIn,
-    );
-    for access in [Access::Public, Access::SignedIn] {
-        let server = Actix.with(tenants, access);
-        let add = |app: &mut Serving| app.clients = clients();
-        let server = start(server, app(routes.clone()), no_delay(), add).await;
-        for (line, key, status, body) in [
-            ("GET /v/b", "", 200, "own"),
-            ("GET /only-b/7", "", 401, "Authentication is required"),
-            ("GET /only-b/7", KEY, 200, "own"),
-        ] {
-            let mut client = Client::connect(server.addr).await;
-            client.send(&from("b.test", line, key)).await;
-            let answer = client.answer(false).await;
-            assert_eq!(answer.status, Some(status), "{access:?}: {line}");
-            assert!(answer.body.contains(body), "{access:?}: {line}, {answer:?}");
-        }
-        server.stop().await;
-    }
-}
-
-/// Actix hands what a nested scope does not have to the default of the whole app, not to that of
-/// the scope around it.
-#[tokio::test]
-async fn the_layers_run_once_for_what_a_native_scope_does_not_have() {
-    use actix_web::web;
-
+async fn the_layers_run_once_whoever_answers() {
     let count = Arc::new(Mutex::new(0));
     let counted = Arc::clone(&count);
     let layer = move |request: Request, next: Next| {
@@ -1245,30 +760,33 @@ async fn the_layers_run_once_for_what_a_native_scope_does_not_have() {
         next.run(request)
     };
     let native = async || {
-        Ok(|app: &mut web::ServiceConfig| {
-            let old = web::scope("/old").route("/{id}", web::get().to(async || "old"));
-            app.service(old);
-        })
+        let old = axum::routing::get(async || "old");
+        Ok(axum::Router::new().route("/old/{id}", old))
     };
     let routes = notes().post("/old/new", async |body: String| body, Access::Public);
     let service = routes.connect_with(&Clients::default(), &[layer.into_layer()]);
-    let server = Actix.with(native, Access::Public);
+    let server = Axum.with(native, Access::Public);
     let server = start(server, service.unwrap(), no_delay(), |_| {}).await;
-    for (line, status, body) in [
-        ("GET /old/1", 200, "old"),
+    for (method, path, status, body) in [
+        ("GET", "/old/1", 200, "old"),
         // The native route has the address, and this one the method.
-        ("POST /old/new", 200, "hi"),
-        ("POST /old/1", 404, "There is nothing at this address"),
-        ("GET /old/1/more", 404, "There is nothing at this address"),
-        ("GET /nothing", 404, "There is nothing at this address"),
+        ("POST", "/old/new", 200, "hi"),
+        ("POST", "/old/1", 405, ""),
+        (
+            "GET",
+            "/old/1/more",
+            404,
+            "There is nothing at this address",
+        ),
+        ("GET", "/nothing", 404, "There is nothing at this address"),
     ] {
         *count.lock().unwrap() = 0;
         let mut client = Client::connect(server.addr).await;
-        client.send(&from("test", line, "")).await;
+        client.send(&ask(method, path, "", b"hi")).await;
         let answer = client.answer(false).await;
-        assert_eq!(answer.status, Some(status), "{line}: {answer:?}");
-        assert!(answer.body.contains(body), "{line}: {answer:?}");
-        assert_eq!(*count.lock().unwrap(), 1, "{line}");
+        assert_eq!(answer.status, Some(status), "{method} {path}: {answer:?}");
+        assert!(answer.body.contains(body), "{method} {path}: {answer:?}");
+        assert_eq!(*count.lock().unwrap(), 1, "{method} {path}");
     }
     server.stop().await;
 }

@@ -7,7 +7,7 @@ rust-version = "1.95"
 license = "MIT"
 repository = "https://github.com/0xvasanth/dayzero"
 readme = "README.md"
-keywords = ["backend", "framework", "axum", "actix", "jobs"]
+keywords = ["backend", "framework", "axum", "jobs"]
 categories = ["web-programming", "asynchronous"]
 include = ["/src", "/examples", "/README.md", "/LICENSE"]
 
@@ -17,7 +17,7 @@ all-features = true
 # Nothing is on by default. A feature makes one thing available, and the settings turn it on.
 [features]
 full = [
-    "axum", "actix",
+    "axum",
     "seaorm", "toasty", "postgres",
     "redis", "sqs", "kafka",
     "s3", "gcs", "ses",
@@ -31,7 +31,6 @@ full = [
 
 # Web frameworks
 axum = ["dep:axum"]
-actix = ["dep:actix-web", "dep:tokio-util"]
 
 # ORMs, and the databases they reach
 seaorm = ["dep:sea-orm", "dep:sea-orm-migration", "dep:sea-query", "dep:url"]
@@ -127,9 +126,8 @@ percent-encoding = "2"
 serde_html_form = "0.4"
 sync_wrapper = "1"
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
-tower = { version = "0.5", features = ["util"] }
+tower = { version = "0.5.2", features = ["util"] }
 
-actix-web = { version = "4.14.1", default-features = false, features = ["macros"], optional = true }
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"], optional = true }
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "getrandom", "password-hash", "zeroize"], optional = true }
 aws-config = { version = "1.6", features = ["behavior-version-latest"], optional = true }
@@ -171,7 +169,6 @@ syn = { version = "3", default-features = false, features = ["clone-impls", "ful
 toasty = { version = "0.12", default-features = false, features = ["jiff", "migration", "serde"], optional = true }
 toasty-core = { version = "0.12", default-features = false, optional = true }
 tokio-postgres = { version = "0.7", default-features = false, optional = true }
-tokio-util = { version = "0.7", features = ["io"], optional = true }
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"], optional = true }
 tracing-opentelemetry = { version = "0.34", default-features = false, optional = true }
 url = { version = "2", optional = true }

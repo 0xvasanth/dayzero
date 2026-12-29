@@ -148,7 +148,8 @@ impl App {
         self
     }
 
-    /// The web framework that opens the port: `Axum` or `Actix`.
+    /// The web framework that the routes run on: `Axum`, or one of your own that is a
+    /// [`Server`].
     pub fn server<S: Server>(mut self, server: S) -> Self {
         self.server = Some(ChosenServer::new(server));
         self

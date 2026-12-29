@@ -8,7 +8,6 @@ use bytes::Bytes;
 use futures::future::BoxFuture;
 use http::{HeaderValue, Method, StatusCode, header};
 use http_body::Body as _;
-use tokio::runtime::Handle;
 
 use crate::clients::Clients;
 use crate::error::ErrorCode;
@@ -23,14 +22,9 @@ use crate::{Error, Result};
 #[derive(Clone)]
 pub struct Service {
     next: Next,
-    /// The routes without the layers of the whole app.
-    routes: Next,
-    #[cfg_attr(not(feature = "actix"), allow(dead_code))]
-    table: Arc<matchit::Router<Place>>,
     paths: Arc<[String]>,
-    #[cfg_attr(not(any(feature = "actix", feature = "axum")), allow(dead_code))]
+    #[cfg_attr(not(feature = "axum"), allow(dead_code))]
     around: Around,
-    home: Option<Handle>,
 }
 
 /// Puts the layers of the whole app around something.
@@ -78,46 +72,19 @@ impl Service {
                 .iter()
                 .try_fold(next, |next, l| l.wrap(next, &clients))
         });
-        let table = Arc::new(table);
-        let places = Arc::clone(&table);
-        let find = Next::new(move |request| find(&places, request));
+        let find = Next::new(move |request| find(&table, request));
         Ok(Self {
-            next: around(Access::Public, find.clone())?,
-            routes: find,
-            table,
+            next: around(Access::Public, find)?,
             paths: paths.into(),
             around,
-            home: Handle::try_current().ok(),
         })
     }
 
     /// The same layers and an access rule around routes that are written directly in a web
     /// framework.
-    #[cfg_attr(not(any(feature = "actix", feature = "axum")), allow(dead_code))]
+    #[cfg_attr(not(feature = "axum"), allow(dead_code))]
     pub(crate) fn around(&self, access: Access, native: Next) -> Result<Next> {
         (self.around)(access, native)
-    }
-
-    /// The same routes without the layers of the whole app, for a request that already came
-    /// through them.
-    #[cfg_attr(not(feature = "actix"), allow(dead_code))]
-    pub(crate) fn without_layers(&self) -> Self {
-        Self {
-            next: self.routes.clone(),
-            ..self.clone()
-        }
-    }
-
-    /// The runtime that the routes were connected on, where the clients have their connections.
-    #[cfg_attr(not(feature = "actix"), allow(dead_code))]
-    pub(crate) fn home(&self) -> Option<Handle> {
-        self.home.clone()
-    }
-
-    /// Whether a route has this path, with whatever method.
-    #[cfg_attr(not(feature = "actix"), allow(dead_code))]
-    pub(crate) fn has(&self, path: &str) -> bool {
-        self.table.at(path).is_ok()
     }
 
     /// Every address that has a route, for servers that want to know them.

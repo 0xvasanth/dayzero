@@ -65,7 +65,7 @@ async fn check<S: Server>(server: S) {
         grace_period: Duration::from_millis(200),
         ..ShutdownTimings::default()
     });
-    let task = tokio::spawn(server.serve(Serving::new(listener, service, shutdown.clone())));
+    let task = tokio::spawn(Serving::new(listener, service, shutdown.clone()).run(server));
 
     let (mut client, head) = open(address).await;
     assert!(head.starts_with("http/1.1 101"), "{}: {head}", S::NAME);
@@ -101,6 +101,4 @@ async fn a_connection_changes_hands_and_ends_with_its_client_or_the_app() {
     check(Plain).await;
     #[cfg(feature = "axum")]
     check(crate::Axum).await;
-    #[cfg(feature = "actix")]
-    check(crate::Actix).await;
 }

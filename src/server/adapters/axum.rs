@@ -11,9 +11,8 @@ use tower::ServiceExt;
 use crate::app::Start;
 use crate::clients::Clients;
 use crate::runtime::panic;
-use crate::server::adapters::connections::{self, offer_connection};
 use crate::server::adapters::native::{self, Native};
-use crate::server::adapters::{Server, Serving};
+use crate::server::adapters::{Mounted, Server};
 use crate::server::middleware::Next;
 use crate::server::routes::{Access, Body, Handler, Needs, Peer, Request, Service};
 use crate::{Error, Result};
@@ -42,16 +41,11 @@ const EVERY_METHOD: MethodFilter = MethodFilter::CONNECT
 #[must_use = "hand it to `App::server`"]
 pub struct Axum {
     native: Vec<Native<Router>>,
-    /// All routes, once they are built.
-    built: Option<Router>,
 }
 
 /// Axum, for `App::server(Axum)`.
 #[allow(non_upper_case_globals)]
-pub const Axum: Axum = Axum {
-    native: Vec::new(),
-    built: None,
-};
+pub const Axum: Axum = Axum { native: Vec::new() };
 
 impl Axum {
     /// Add routes written directly in Axum, with one access rule for all of them.
@@ -86,23 +80,6 @@ impl Axum {
             .push(Native::new(routes, access, |router| router));
         self
     }
-
-    async fn build(&self, own: &Service, clients: &Clients) -> Result<Router> {
-        let service = own.clone();
-        let service = service.map_request(|request| offer_connection(request).map(Body::new));
-        let mut router = Router::new();
-        for (access, routes) in native::build(&self.native, clients).await? {
-            router = merge(router, layered(routes, own, access)?).await?;
-        }
-        if !self.native.is_empty() {
-            // Axum then finds addresses that both have, and prefers the more exact one.
-            let every = on_service(EVERY_METHOD, service.clone()).fallback_service(service.clone());
-            let own = own.paths().iter();
-            let own = own.fold(Router::new(), |own, path| own.route(path, every.clone()));
-            router = merge(router, own).await?;
-        }
-        Ok(router.fallback_service(service))
-    }
 }
 
 impl Server for Axum {
@@ -112,25 +89,23 @@ impl Server for Axum {
         native::needs(&self.native)
     }
 
-    async fn prepare(mut self, service: &Service, clients: &Clients) -> Result<Self> {
-        self.built = Some(self.build(service, clients).await?);
-        Ok(self)
-    }
-
-    async fn serve(mut self, app: Serving) -> Result<()> {
-        let router = match self.built.take() {
-            Some(router) => router,
-            None => tokio::select! {
-                biased;
-                router = self.build(&app.service, &app.clients) => router?,
-                // The app's own functions build these routes, and may wait for something.
-                () = app.shutdown.triggered() => return Ok(()),
-            },
-        };
-        let timeout = app.config.header_timeout();
-        connections::serve(app.listener, router, &app.shutdown, timeout)
-            .await
-            .map_err(|error| Error::from_service("server", &error, false))
+    async fn mount(self, own: Service, clients: &Clients) -> Result<Mounted> {
+        let mut router = Router::new();
+        for (access, routes) in native::build(&self.native, clients).await? {
+            router = merge(router, layered(routes, &own, access)?).await?;
+        }
+        if !self.native.is_empty() {
+            // Axum then finds addresses that both have, and prefers the more exact one.
+            let every = on_service(EVERY_METHOD, own.clone()).fallback_service(own.clone());
+            let paths = own.paths().iter();
+            let paths = paths.fold(Router::new(), |all, path| all.route(path, every.clone()));
+            router = merge(router, paths).await?;
+        }
+        let router = router.fallback_service(own);
+        Ok(Mounted::new(ServiceExt::<Request>::map_response(
+            router,
+            |answer: axum::response::Response| answer.map(Body::new),
+        )))
     }
 }
 
