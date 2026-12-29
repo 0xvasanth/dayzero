@@ -6,9 +6,8 @@
 //! something available: the settings turn it on, and a route or a job asks for it by naming it as
 //! an argument.
 //!
-#![cfg_attr(feature = "axum", doc = "```no_run")]
-#![cfg_attr(not(feature = "axum"), doc = "```ignore")]
-//! use dayzero::{Axum, prelude::*};
+//! ```no_run
+//! use dayzero::prelude::*;
 //!
 //! async fn save(files: Storage, Path(name): Path<String>, text: String) -> Result<()> {
 //!     files.put(&name, text).await?;
@@ -17,7 +16,7 @@
 //!
 //! fn app() -> App {
 //!     let routes = Routes::new("/files").put("/{name}", save, Access::needs("files:write"));
-//!     App::new("notes").server(Axum).caller(who_is_calling).routes(routes)
+//!     App::new("notes").caller(who_is_calling).routes(routes)
 //! }
 //!
 //! /// What a token means is up to the app.
@@ -52,7 +51,7 @@
 //!
 //! | Feature | What it adds |
 //! | --- | --- |
-//! | `axum` | `Axum`, for [`App::server`] |
+//! | `axum` | Axum under the routes, and `App::axum_routes` for those that are written directly in it |
 //! | `seaorm`, `toasty` | The ORM as `sea_orm` or `toasty`. Each needs `postgres` |
 //! | `postgres` | Postgres for these ORMs |
 //! | `redis` | The module `cache`, and a provider for [`queue`]. Rate limits are then shared by all copies of the app |
@@ -127,9 +126,6 @@ pub use observability::metrics;
 pub use observability::otel;
 #[cfg(feature = "toasty")]
 pub use sea_query;
-#[doc(inline)]
-#[cfg(feature = "axum")]
-pub use server::adapters::Axum;
 #[cfg(feature = "openapi")]
 pub use server::routes::openapi;
 #[doc(inline)]

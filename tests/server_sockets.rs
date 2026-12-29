@@ -6,11 +6,10 @@ use std::time::Duration;
 
 use dayzero::prelude::*;
 use dayzero::runtime::{Shutdown, ShutdownTimings};
-use dayzero::server::adapters::Serving;
 use dayzero::server::routes::sockets::{
     RoomSocket, SlowReceiver, SocketConfig, Sockets, WebSocketUpgrade,
 };
-use dayzero::{Axum, context::RequestId, server::middleware::Next};
+use dayzero::{context::RequestId, server::middleware::Next};
 use futures::{SinkExt, StreamExt};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -118,10 +117,9 @@ async fn start(config: SocketConfig) -> Server {
     let service = routes.connect(&clients).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let serving = Serving::new(listener, service, shutdown.clone());
     let stop = shutdown.clone();
     let running = tokio::spawn(async move {
-        let result = serving.run(Axum).await;
+        let result = service.serve(listener, &stop).await;
         // Waits for the handlers.
         stop.run_cleanup().await;
         result

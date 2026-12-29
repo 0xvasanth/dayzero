@@ -8,7 +8,7 @@ mod support;
 use std::collections::HashMap;
 use std::io;
 
-use dayzero::{Access, App, Error, Routes, Upload, server::adapters::Plain, testing::TestApp};
+use dayzero::{Access, App, Error, Routes, Upload, testing::TestApp};
 use futures::{StreamExt, TryStreamExt};
 use serde::Deserialize;
 use support::Pieces;
@@ -37,7 +37,7 @@ mod csv {
             Ok(rows.len().to_string())
         }
         let routes = Routes::new("/import").post("/", import, Access::Public);
-        let app = App::new("notes").server(Plain).routes(routes);
+        let app = App::new("notes").routes(routes);
         let app = TestApp::new(app).start().await.unwrap();
         let too_long = format!("id,name,score\n1,{},\n", "x".repeat(40));
         for (file, status, said) in [
@@ -119,7 +119,7 @@ mod json {
             Ok(items.len().to_string())
         }
         let routes = Routes::new("/import").post("/", import, Access::Public);
-        let app = App::new("notes").server(Plain).routes(routes);
+        let app = App::new("notes").routes(routes);
         let app = TestApp::new(app).start().await.unwrap();
         let too_long = format!(
             r#"{{"items": [{{"id": 1, "name": "{}"}}]}}"#,

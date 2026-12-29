@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use common::{available, redis_url, unique};
 use dayzero::jobs::Attempt;
-use dayzero::{Axum, prelude::*};
+use dayzero::prelude::*;
 use program::{Program, Setup, be_the_program};
 use tokio::net::TcpStream;
 use tokio::time::sleep;
@@ -32,7 +32,7 @@ fn _program_for_work() {
 }
 
 fn app(name: &str) -> App {
-    let app = App::new("notes").server(Axum);
+    let app = App::new("notes");
     match name {
         "waits for files" => app
             .routes(
@@ -45,7 +45,7 @@ fn app(name: &str) -> App {
             println!("starting");
             pending().await
         }),
-        "never builds its old routes" => app.server(Axum.with(old_routes, Access::Public)),
+        "never builds its old routes" => app.axum_routes(old_routes, Access::Public),
         // Nothing can end these from outside.
         "blocks" => app.routes(Routes::new("/block").post("/", block, Access::Public)),
         "never ends its last step" => app.on_stop(async || pending().await),

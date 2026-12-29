@@ -26,14 +26,12 @@ use common::{available, redis_url, unique};
 use database::{TestDb, count, has_table};
 use dayzero::cache::Cache;
 use dayzero::jobs::Attempt;
+use dayzero::prelude::*;
 use dayzero::queue::MemoryQueue;
 use dayzero::sea_orm::sea_query::Query;
 use dayzero::sea_orm::{ConnectionTrait, DbConn};
-use dayzero::server::adapters::{Mounted, Server};
 #[cfg(feature = "metrics")]
 use dayzero::server::middleware::metrics_routes;
-use dayzero::server::routes::Service;
-use dayzero::{Axum, prelude::*};
 use program::{Setup, be_the_program};
 use serde_json::Value;
 use wire::{Answer, Client, ask};
@@ -52,14 +50,12 @@ fn app(name: &str) -> App {
     let app = App::new("notes");
     match name {
         "greets" => app
-            .server(Axum)
             .routes(Routes::new("/greet").post("/{name}", greet_later, Access::Public))
             .jobs(Jobs::new().on(GREET, greet)),
         #[cfg(feature = "metrics")]
         "shows its metrics" => {
             let metrics = metrics_routes(Access::needs("metrics:read"));
-            app.server(Axum)
-                .caller(whoever_has_a_token)
+            app.caller(whoever_has_a_token)
                 .routes(Routes::new("/greet").post("/{name}", greet_later, Access::Public))
                 .routes(Routes::new("/internal").nest(metrics))
                 .jobs(Jobs::new().on(GREET, greet))
@@ -76,8 +72,8 @@ fn app(name: &str) -> App {
         "cannot build its client" => app
             .jobs(Jobs::new().on(GREET, greet))
             .provide(async || Err::<u8, _>(Error::start("the price list is empty"))),
-        "allows a variable" => app.server(Axum).ignore_variable("NOTES_BUILD_*"),
-        "has no settings files" => app.server(Axum).without_settings_files(),
+        "allows a variable" => app.ignore_variable("NOTES_BUILD_*"),
+        "has no settings files" => app.without_settings_files(),
         "has jobs and no settings files" => app
             .without_settings_files()
             .jobs(Jobs::new().on(GREET, greet)),
@@ -87,12 +83,11 @@ fn app(name: &str) -> App {
         "has no licence" => app.on_start(async || {
             Err(Error::start("no licence").with_debug_context("the server said 402"))
         }),
-        "has a broken server" => app.server(Broken),
         "has old routes" => app
-            .server(Axum.with(old_routes, Access::Public))
+            .axum_routes(old_routes, Access::Public)
             .jobs(Jobs::new().on(GREET, greet)),
         "has an address twice" => app
-            .server(Axum.with(health_page, Access::Public))
+            .axum_routes(health_page, Access::Public)
             .routes(Routes::new("/page").get("/", async || "", Access::Public))
             .jobs(Jobs::new().on(GREET, greet)),
         "wraps its storage" => app.provide(async |inner: Storage| Ok(inner)),
@@ -112,15 +107,13 @@ fn app(name: &str) -> App {
             .jobs(Jobs::new().on(GREET, greet)),
         "keeps notes" => {
             let ask = async |db: DbConn| -> Result<()> { Ok(db.ping().await?) };
-            app.server(Axum)
-                .migrations(notes::Migrator)
+            app.migrations(notes::Migrator)
                 .routes(Routes::new("/notes").get("/", ask, Access::Public))
         }
         #[cfg(feature = "toasty")]
         "uses both ORMs" => {
             let both = async |_: DbConn, _: dayzero::toasty::Db| "";
-            app.server(Axum)
-                .models(dayzero::toasty::schema::ModelSet::new())
+            app.models(dayzero::toasty::schema::ModelSet::new())
                 .routes(Routes::new("/both").get("/", both, Access::Public))
         }
         "asks for a lot" => {
@@ -142,8 +135,7 @@ fn app(name: &str) -> App {
             }),
         "uses a cache" => {
             let look = async |_: Cache, _: DbConn| "";
-            app.server(Axum)
-                .routes(Routes::new("/look").get("/", look, Access::Public))
+            app.routes(Routes::new("/look").get("/", look, Access::Public))
         }
         other => panic!("there is no app `{other}`"),
     }
@@ -156,17 +148,6 @@ async fn old_routes() -> Result<axum::Router> {
 async fn health_page() -> Result<axum::Router> {
     let page = axum::routing::get(async || "native");
     Ok(axum::Router::new().route("/page", page))
-}
-
-/// A web framework that refuses the routes.
-struct Broken;
-
-impl Server for Broken {
-    const NAME: &'static str = "Broken";
-
-    async fn mount(self, _: Service, _: &Clients) -> Result<Mounted> {
-        Err(std::io::Error::other("no such route"))?
-    }
 }
 
 async fn count_notes(db: &DbConn) -> Result<usize> {
@@ -309,7 +290,6 @@ async fn one_copy_serves_and_another_works_without_a_web_framework() {
     let (serves, works) = tokio::join!(serves.stopped(), works.stopped());
     assert_eq!((serves.code, works.code), (Some(0), Some(0)));
     assert!(!serves.out.contains("waiting for jobs"), "{}", serves.out);
-    assert_contains(&works.out, &["no web framework"]);
 }
 
 /// A failed job is counted in the copy that ran it, so no other copy can show it.
@@ -354,7 +334,7 @@ async fn a_copy_that_only_works_shows_its_metrics_to_whoever_may_read_them() {
 }
 
 #[tokio::test]
-async fn an_app_with_nothing_but_jobs_names_no_web_framework() {
+async fn an_app_with_nothing_but_jobs_still_says_how_it_is() {
     let setup = Setup::new("only jobs").var("NOTES_QUEUE_PROVIDER", "memory");
     let mut program = setup.start(&[]);
     let address = program.address().await;
@@ -598,7 +578,6 @@ async fn everything_that_is_missing_is_named_at_once() {
         "route GET /mine asks for `State<u8>`",
         "route GET /mine has to know who is calling",
         "job `greet` needs `Queue`, but the settings have no section `queue`",
-        "add `App::server`",
         "no section `database`",
         // Often the reason for all of it: the program was started somewhere else.
         "There is no folder ",
@@ -1113,25 +1092,14 @@ async fn a_refused_start_says_that_no_environment_was_named() {
     }
 }
 
-/// The web framework comes last, and its errors are as much for the person who starts the app.
+/// The routes written directly in Axum come last, and their errors are as much for the person who
+/// starts the app.
 #[tokio::test]
-async fn a_web_framework_that_fails_is_named_with_the_cause() {
-    for (app, expected) in [
-        (
-            "has a broken server",
-            "Error: Broken failed: no such route\n",
-        ),
-        (
-            "has old routes",
-            "Error: the native routes `old_routes` failed: old.json is not there\n",
-        ),
-    ] {
-        let ended = Setup::new(app)
-            .var("NOTES_QUEUE_PROVIDER", "memory")
-            .run(&[])
-            .await;
-        assert_eq!((ended.code, ended.err.as_str()), (Some(1), expected));
-    }
+async fn native_routes_that_fail_are_named_with_the_cause() {
+    let setup = Setup::new("has old routes").var("NOTES_QUEUE_PROVIDER", "memory");
+    let ended = setup.run(&[]).await;
+    let expected = "Error: the native routes `old_routes` failed: old.json is not there\n";
+    assert_eq!((ended.code, ended.err.as_str()), (Some(1), expected));
 }
 
 /// A release that cannot start must not take a job first, and `check` says so before.

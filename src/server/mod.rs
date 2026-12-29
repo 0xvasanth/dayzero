@@ -1,8 +1,8 @@
 //! Incoming requests: routes, and what runs around them.
 //!
 //! Everything here works on the types of the [`http`] crate. Only `adapters` names a web
-//! framework, so the same routes run on each of them.
+//! framework, so changing it changes no route.
 
-pub mod adapters;
+pub(crate) mod adapters;
 pub mod middleware;
 pub mod routes;

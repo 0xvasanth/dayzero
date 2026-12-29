@@ -1,4 +1,4 @@
-//! The same requests to the same routes, on every web framework and without one.
+//! What the routes answer on a real port, byte by byte.
 
 mod support {
     pub mod server;
@@ -19,8 +19,8 @@ use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 use tokio::time::sleep;
 
-use support::server::wire::{Answer, Client, ask, chunked, get};
-use support::server::{Framework, LIMIT, Running};
+use support::server::wire::{Client, ask, chunked, get};
+use support::server::{LIMIT, Running, serve};
 
 /// What happened, in order.
 #[derive(Clone, Default)]
@@ -266,14 +266,9 @@ fn app(events: &Events) -> Service {
         .unwrap()
 }
 
-async fn everywhere() -> Vec<(Framework, Running, Events)> {
-    let mut all = Vec::new();
-    for framework in Framework::ALL {
-        let events = Events::default();
-        let server = framework.serve(app(&events)).await;
-        all.push((*framework, server, events));
-    }
-    all
+async fn start() -> (Running, Events) {
+    let events = Events::default();
+    (serve(app(&events)).await, events)
 }
 
 const JSON: &str = "content-type: application/json\r\n";
@@ -396,48 +391,17 @@ fn cases() -> Vec<(&'static str, u16, Vec<u8>)> {
     ]
 }
 
-/// Leave out how the server treats its connection, which is its own matter, and the time that an
-/// error holds. An id that was made for the request is always called `made`.
-fn comparable(mut answer: Answer) -> Answer {
-    let mut own = vec!["connection", "keep-alive", "transfer-encoding"];
-    let id = answer.header("x-request-id").unwrap_or_default().to_owned();
-    if id.parse::<uuid::Uuid>().is_ok() {
-        answer.body = answer.body.replace(&id, "made");
-        for (_, value) in &mut answer.headers {
-            if *value == id {
-                *value = "made".to_owned();
-            }
-        }
-    }
-    if let Some((start, rest)) = answer.body.split_once(r#""timestamp":""#) {
-        let (_, end) = rest.split_once('"').unwrap();
-        answer.body = format!("{start}{end}");
-        // The time is not always equally long.
-        own.push("content-length");
-    }
-    answer
-        .headers
-        .retain(|(name, _)| !own.contains(&name.as_str()));
-    answer
-}
-
 #[tokio::test]
-async fn every_request_gets_the_same_answer_everywhere() {
-    let servers = everywhere().await;
+async fn every_request_gets_its_answer() {
+    let (server, _) = start().await;
     let mut wrong = Vec::new();
     for (name, status, request) in cases() {
-        let mut first: Option<Answer> = None;
-        for (framework, server, _) in &servers {
-            let mut client = Client::connect(server.addr).await;
-            client.send(&request).await;
-            let answer = client.answer(request.starts_with(b"HEAD")).await;
-            let answer = comparable(answer);
-            let first = first.get_or_insert_with(|| answer.clone());
-            if answer.status != Some(status) || answer != *first {
-                let mut shown = answer;
-                shown.body.truncate(200);
-                wrong.push(format!("{name} on {framework:?}, not {status}: {shown:?}"));
-            }
+        let mut client = Client::connect(server.addr).await;
+        client.send(&request).await;
+        let mut shown = client.answer(request.starts_with(b"HEAD")).await;
+        if shown.status != Some(status) {
+            shown.body.truncate(200);
+            wrong.push(format!("{name}, not {status}: {shown:?}"));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
@@ -445,42 +409,37 @@ async fn every_request_gets_the_same_answer_everywhere() {
 
 #[tokio::test]
 async fn answers_hold_what_was_sent() {
-    for (framework, server, _) in everywhere().await {
-        let mut client = Client::connect(server.addr).await;
-        let odd = "x-a: 1\r\nx-a: 2\r\n";
-        client.send(&ask("POST", "/echo?q=%20a", odd, b"hi")).await;
-        let answer = client.answer(false).await;
-        let all = |wanted: &str| -> Vec<_> {
-            let headers = answer.headers.iter();
-            let same = headers.filter(|(name, _)| name == wanted);
-            same.map(|(_, value)| value.clone()).collect()
-        };
-        assert_eq!(all("set-cookie"), ["a=1", "b=2"], "{framework:?}");
-        assert_eq!(all("x-a"), ["1", "2"], "{framework:?}");
-        assert_eq!(all("x-uri"), ["/echo?q=%20a"], "{framework:?}");
-        assert_eq!(answer.body, "hi", "{framework:?}");
-        assert_eq!(client.get("/peer").await.body, "127.0.0.1");
-        let answer = client.get("/files/a%2Fb/c%20d").await;
-        assert_eq!(answer.body, "a/b/c d", "{framework:?}");
-        client.send(&ask("HEAD", "/items/42", "", b"")).await;
-        let answer = client.answer(true).await;
-        assert_eq!(answer.header("content-length"), Some("9"), "{framework:?}");
-        server.stop().await;
-    }
+    let (server, _) = start().await;
+    let mut client = Client::connect(server.addr).await;
+    let odd = "x-a: 1\r\nx-a: 2\r\n";
+    client.send(&ask("POST", "/echo?q=%20a", odd, b"hi")).await;
+    let answer = client.answer(false).await;
+    let all = |wanted: &str| -> Vec<_> {
+        let headers = answer.headers.iter();
+        let same = headers.filter(|(name, _)| name == wanted);
+        same.map(|(_, value)| value.clone()).collect()
+    };
+    assert_eq!(all("set-cookie"), ["a=1", "b=2"]);
+    assert_eq!(all("x-a"), ["1", "2"]);
+    assert_eq!(all("x-uri"), ["/echo?q=%20a"]);
+    assert_eq!(answer.body, "hi");
+    assert_eq!(client.get("/peer").await.body, "127.0.0.1");
+    let answer = client.get("/files/a%2Fb/c%20d").await;
+    assert_eq!(answer.body, "a/b/c d");
+    client.send(&ask("HEAD", "/items/42", "", b"")).await;
+    let answer = client.answer(true).await;
+    assert_eq!(answer.header("content-length"), Some("9"));
+    server.stop().await;
 }
 
 #[tokio::test]
 async fn a_client_notices_an_answer_that_breaks_off() {
-    for (framework, server, _) in everywhere().await {
-        let mut client = Client::connect(server.addr).await;
-        let answer = client.get("/half").await;
-        assert_eq!(answer.body, "first half", "{framework:?}");
-        assert!(
-            !answer.complete,
-            "{framework:?}: half an answer looks whole"
-        );
-        server.stop().await;
-    }
+    let (server, _) = start().await;
+    let mut client = Client::connect(server.addr).await;
+    let answer = client.get("/half").await;
+    assert_eq!(answer.body, "first half");
+    assert!(!answer.complete, "half an answer looks whole");
+    server.stop().await;
 }
 
 /// What a filter leaves of a line that it drops. Written as a chunk, it is the end of the answer.
@@ -502,30 +461,29 @@ async fn a_chunk_without_bytes_does_not_end_an_answer() {
     }
     let routes = Routes::new("/").get("/{order}/{wait}", parts, Access::Public);
     let service = routes.connect(&Clients::default()).unwrap();
-    for framework in Framework::ALL {
-        let server = framework.serve(service.clone()).await;
-        for order in ["a-b", "-ab", "ab-", "a--b-c", "--"] {
-            for wait in [0, 5] {
-                let shown = format!("{framework:?}, {order} every {wait} ms");
-                let whole = order.replace('-', "");
-                let path = format!("/{order}/{wait}");
-                let mut client = Client::connect(server.addr).await;
-                // Twice, because what is left of an answer would be the start of the next one.
-                for _ in 0..2 {
-                    let answer = client.get(&path).await;
-                    assert!(answer.complete, "{shown}: {answer:?}");
-                    assert_eq!(answer.body, whole, "{shown}");
-                }
-                let mut client = Client::connect(server.addr).await;
-                let old = format!("GET {path} HTTP/1.0\r\n\r\n");
-                client.send(old.as_bytes()).await;
-                let answer = client.rest().await;
-                let (_, body) = answer.split_once("\r\n\r\n").unwrap();
-                assert_eq!(body, whole, "{shown}, HTTP/1.0");
+
+    let server = serve(service).await;
+    for order in ["a-b", "-ab", "ab-", "a--b-c", "--"] {
+        for wait in [0, 5] {
+            let shown = format!("{order} every {wait} ms");
+            let whole = order.replace('-', "");
+            let path = format!("/{order}/{wait}");
+            let mut client = Client::connect(server.addr).await;
+            // Twice, because what is left of an answer would be the start of the next one.
+            for _ in 0..2 {
+                let answer = client.get(&path).await;
+                assert!(answer.complete, "{shown}: {answer:?}");
+                assert_eq!(answer.body, whole, "{shown}");
             }
+            let mut client = Client::connect(server.addr).await;
+            let old = format!("GET {path} HTTP/1.0\r\n\r\n");
+            client.send(old.as_bytes()).await;
+            let answer = client.rest().await;
+            let (_, body) = answer.split_once("\r\n\r\n").unwrap();
+            assert_eq!(body, whole, "{shown}, HTTP/1.0");
         }
-        server.stop().await;
     }
+    server.stop().await;
 }
 
 /// A handler that hands an upload on, such as to a bucket, may need its length.
@@ -533,165 +491,153 @@ async fn a_chunk_without_bytes_does_not_end_an_answer() {
 async fn a_body_that_arrives_slowly_still_has_its_length() {
     let routes = Routes::new("/").post("/", async |body: Body| body, Access::Public);
     let service = routes.connect(&Clients::default()).unwrap();
-    for framework in Framework::ALL {
-        let server = framework.serve(service.clone()).await;
-        for (request, length) in [
-            (ask("POST", "/", "", &[b'x'; 100]), Some("100")),
-            (chunked("/", "", &[&[b'x'; 60], &[b'x'; 40]]), None),
-        ] {
-            let mut client = Client::connect(server.addr).await;
-            let (start, rest) = request.split_at(request.len() - 50);
-            client.send(start).await;
-            // The answer begins before the rest arrives, or the test would show nothing.
-            assert!(client.until("\r\n\r\n").await, "{framework:?}");
-            client.send(rest).await;
-            let answer = client.answer(false).await;
-            assert_eq!(answer.header("content-length"), length, "{framework:?}");
-            assert_eq!(answer.body, "x".repeat(100), "{framework:?}");
-            assert!(answer.complete, "{framework:?}");
-        }
-        server.stop().await;
+
+    let server = serve(service).await;
+    for (request, length) in [
+        (ask("POST", "/", "", &[b'x'; 100]), Some("100")),
+        (chunked("/", "", &[&[b'x'; 60], &[b'x'; 40]]), None),
+    ] {
+        let mut client = Client::connect(server.addr).await;
+        let (start, rest) = request.split_at(request.len() - 50);
+        client.send(start).await;
+        // The answer begins before the rest arrives, or the test would show nothing.
+        assert!(client.until("\r\n\r\n").await);
+        client.send(rest).await;
+        let answer = client.answer(false).await;
+        assert_eq!(answer.header("content-length"), length);
+        assert_eq!(answer.body, "x".repeat(100));
+        assert!(answer.complete);
     }
+    server.stop().await;
 }
 
 /// HTTP/1.0 has no chunks. Such a client would take their lengths for a part of the body, and
 /// knows the end of an answer without a length only by the end of the connection.
 #[tokio::test]
 async fn a_stream_for_an_old_client_has_no_chunks_and_ends_the_connection() {
-    for (framework, server, _) in everywhere().await {
-        for keep in ["", "connection: keep-alive\r\n"] {
-            let mut client = Client::connect(server.addr).await;
-            let head = "/ticks?count=2&every_ms=20 HTTP/1.0\r\n";
-            client
-                .send(format!("GET {head}{keep}\r\n").as_bytes())
-                .await;
-            let answer = client.rest().await;
-            let (head, body) = answer.split_once("\r\n\r\n").unwrap();
-            let shown = format!("{framework:?}, {keep:?}: {head}");
-            assert_eq!(body, "data: n 0\n\ndata: n 1\n\n", "{shown}");
-            let head = head.to_lowercase();
-            assert!(!head.contains("transfer-encoding"), "{shown}");
-        }
-        // With a length, the connection can stay open for more.
+    let (server, _) = start().await;
+    for keep in ["", "connection: keep-alive\r\n"] {
         let mut client = Client::connect(server.addr).await;
-        let request = b"GET /items/1 HTTP/1.0\r\nconnection: keep-alive\r\n\r\n";
-        for _ in 0..2 {
-            assert!(client.send(request).await);
-            let answer = client.answer(false).await;
-            assert_eq!(answer.body, r#"{"id":1}"#, "{framework:?}");
-        }
-        server.stop().await;
+        let head = "/ticks?count=2&every_ms=20 HTTP/1.0\r\n";
+        client
+            .send(format!("GET {head}{keep}\r\n").as_bytes())
+            .await;
+        let answer = client.rest().await;
+        let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+        let shown = format!("{keep:?}: {head}");
+        assert_eq!(body, "data: n 0\n\ndata: n 1\n\n", "{shown}");
+        let head = head.to_lowercase();
+        assert!(!head.contains("transfer-encoding"), "{shown}");
     }
+    // With a length, the connection can stay open for more.
+    let mut client = Client::connect(server.addr).await;
+    let request = b"GET /items/1 HTTP/1.0\r\nconnection: keep-alive\r\n\r\n";
+    for _ in 0..2 {
+        assert!(client.send(request).await);
+        let answer = client.answer(false).await;
+        assert_eq!(answer.body, r#"{"id":1}"#);
+    }
+    server.stop().await;
 }
 
 #[tokio::test]
 async fn a_handler_stops_when_its_client_leaves() {
-    for (framework, server, events) in everywhere().await {
-        let mut client = Client::connect(server.addr).await;
-        client.send(&get("/slow")).await;
-        events.wait("slow began").await;
-        drop(client);
-        events.wait("slow dropped").await;
+    let (server, events) = start().await;
+    let mut client = Client::connect(server.addr).await;
+    client.send(&get("/slow")).await;
+    events.wait("slow began").await;
+    drop(client);
+    events.wait("slow dropped").await;
 
-        // It sends nothing more, but would still read. That also counts as leaving.
+    // It sends nothing more, but would still read. That also counts as leaving.
+    events.0.lock().unwrap().clear();
+    let mut client = Client::connect(server.addr).await;
+    client.send(&get("/slow")).await;
+    events.wait("slow began").await;
+    client.stream.shutdown().await.unwrap();
+    events.wait("slow dropped").await;
+
+    for every_ms in ["20", "60000"] {
         events.0.lock().unwrap().clear();
         let mut client = Client::connect(server.addr).await;
-        client.send(&get("/slow")).await;
-        events.wait("slow began").await;
-        client.stream.shutdown().await.unwrap();
-        events.wait("slow dropped").await;
-
-        for every_ms in ["20", "60000"] {
-            events.0.lock().unwrap().clear();
-            let mut client = Client::connect(server.addr).await;
-            let path = format!("/ticks?count=1000&every_ms={every_ms}");
-            client.send(&get(&path)).await;
-            assert!(client.until("\r\n\r\n").await, "{framework:?}");
-            drop(client);
-            events.wait("ticks dropped").await;
-        }
-        server.stop().await;
+        let path = format!("/ticks?count=1000&every_ms={every_ms}");
+        client.send(&get(&path)).await;
+        assert!(client.until("\r\n\r\n").await);
+        drop(client);
+        events.wait("ticks dropped").await;
     }
+    server.stop().await;
 }
 
 #[tokio::test]
 async fn bodies_and_answers_move_while_they_are_made() {
-    for (framework, server, events) in everywhere().await {
-        // An upload is read while the client still sends it.
-        let mut client = Client::connect(server.addr).await;
-        let head = "POST /upload HTTP/1.1\r\nhost: t\r\ntransfer-encoding: chunked\r\n\r\n";
-        client.send(head.as_bytes()).await;
-        client.send(b"5\r\nhello\r\n").await;
-        events.wait("upload began").await;
-        let large = [&b"100000\r\n"[..], &vec![b'x'; 1 << 20], b"\r\n0\r\n\r\n"].concat();
-        client.send(&large).await;
-        let answer = client.answer(false).await;
-        assert_eq!(answer.body, (5 + (1 << 20)).to_string(), "{framework:?}");
+    let (server, events) = start().await;
+    // An upload is read while the client still sends it.
+    let mut client = Client::connect(server.addr).await;
+    let head = "POST /upload HTTP/1.1\r\nhost: t\r\ntransfer-encoding: chunked\r\n\r\n";
+    client.send(head.as_bytes()).await;
+    client.send(b"5\r\nhello\r\n").await;
+    events.wait("upload began").await;
+    let large = [&b"100000\r\n"[..], &vec![b'x'; 1 << 20], b"\r\n0\r\n\r\n"].concat();
+    client.send(&large).await;
+    let answer = client.answer(false).await;
+    assert_eq!(answer.body, (5 + (1 << 20)).to_string());
 
-        // The first event arrives long before the last one is made.
-        client.send(&get("/ticks?count=2&every_ms=300")).await;
-        assert!(client.until("n 0").await, "{framework:?}");
-        assert!(!events.0.lock().unwrap().contains(&"ticks finished".into()));
-        assert!(client.until("n 1").await, "{framework:?}");
+    // The first event arrives long before the last one is made.
+    client.send(&get("/ticks?count=2&every_ms=300")).await;
+    assert!(client.until("n 0").await);
+    assert!(!events.0.lock().unwrap().contains(&"ticks finished".into()));
+    assert!(client.until("n 1").await);
 
-        // A client that does not read holds the producer back.
-        let mut client = Client::connect(server.addr).await;
-        client.send(&get("/flood")).await;
-        let made = || {
-            events
-                .0
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|e| *e == "chunk")
-                .count()
-        };
-        events.wait("chunk").await;
-        let mut before = 0;
-        while before != made() {
-            before = made();
-            sleep(Duration::from_millis(200)).await;
-        }
-        assert!(
-            before < 1000,
-            "{framework:?} made {before} chunks for nobody"
-        );
-        drop(client);
-        server.stop().await;
+    // A client that does not read holds the producer back.
+    let mut client = Client::connect(server.addr).await;
+    client.send(&get("/flood")).await;
+    let made = || {
+        events
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| *e == "chunk")
+            .count()
+    };
+    events.wait("chunk").await;
+    let mut before = 0;
+    while before != made() {
+        before = made();
+        sleep(Duration::from_millis(200)).await;
     }
+    assert!(before < 1000, "made {before} chunks for nobody");
+    drop(client);
+    server.stop().await;
 }
 
 #[tokio::test]
 async fn slow_and_broken_clients_harm_nobody_else() {
-    for (framework, server, events) in everywhere().await {
-        // The body ends early.
-        for (path, status) in [("/orders", 400), ("/upload", 404)] {
-            let mut client = Client::connect(server.addr).await;
-            let head = format!("POST {path} HTTP/1.1\r\nhost: t\r\n{JSON}");
-            let head = head + "content-length: 100\r\n\r\n{\"it";
-            client.send(head.as_bytes()).await;
-            client.stream.shutdown().await.unwrap();
-            let answer = client.answer(false).await.status;
-            // Some answer, and some close at once: the client has left.
-            let known = answer.is_none() || answer == Some(status);
-            assert!(known, "{framework:?}, {path}: {answer:?}");
-        }
-        // One that sends its request a byte at a time.
+    let (server, events) = start().await;
+    // The body ends early.
+    for (path, status) in [("/orders", 400), ("/upload", 404)] {
         let mut client = Client::connect(server.addr).await;
-        for byte in ask("POST", "/orders", JSON, br#"{"item":"a","count":1}"#) {
-            client.send(&[byte]).await;
-            sleep(Duration::from_millis(1)).await;
-        }
-        assert_eq!(
-            client.answer(false).await.status,
-            Some(201),
-            "{framework:?}"
-        );
-        let mut client = Client::connect(server.addr).await;
-        assert_eq!(client.get("/items/1").await.status, Some(200));
-        drop(events);
-        server.stop().await;
+        let head = format!("POST {path} HTTP/1.1\r\nhost: t\r\n{JSON}");
+        let head = head + "content-length: 100\r\n\r\n{\"it";
+        client.send(head.as_bytes()).await;
+        client.stream.shutdown().await.unwrap();
+        let answer = client.answer(false).await.status;
+        // Some answer, and some close at once: the client has left.
+        let known = answer.is_none() || answer == Some(status);
+        assert!(known, "{path}: {answer:?}");
     }
+    // One that sends its request a byte at a time.
+    let mut client = Client::connect(server.addr).await;
+    for byte in ask("POST", "/orders", JSON, br#"{"item":"a","count":1}"#) {
+        client.send(&[byte]).await;
+        sleep(Duration::from_millis(1)).await;
+    }
+    assert_eq!(client.answer(false).await.status, Some(201));
+    let mut client = Client::connect(server.addr).await;
+    assert_eq!(client.get("/items/1").await.status, Some(200));
+    drop(events);
+    server.stop().await;
 }
 
 /// Many clients read nothing before they have written everything, and give up if they cannot.
@@ -701,44 +647,42 @@ async fn a_client_can_finish_a_body_that_is_refused() {
     let large = vec![b' '; 8 << 20];
     let parts: Vec<_> = large.chunks(1 << 20).collect();
     let asks = format!("{JSON}expect: 100-continue\r\n");
-    for (framework, server, _) in everywhere().await {
-        for (what, request, status) in [
-            ("with its length", ask("POST", "/orders", JSON, &large), 413),
-            ("in chunks", chunked("/orders", JSON, &parts), 413),
-            ("asking first", chunked("/orders", &asks, &parts), 413),
-            ("not signed in", ask("POST", "/admin/me", "", &large), 401),
-            ("no such route", ask("POST", "/nothing", "", &large), 404),
-        ] {
-            let mut client = Client::connect(server.addr).await;
-            let sent = client.send(&request).await;
-            assert!(sent, "{framework:?}, {what}: the connection was closed");
-            let mut answer = client.answer(false).await;
-            if answer.status == Some(100) {
-                answer = client.answer(false).await;
-            }
-            assert_eq!(answer.status, Some(status), "{framework:?}, {what}");
+    let (server, _) = start().await;
+    for (what, request, status) in [
+        ("with its length", ask("POST", "/orders", JSON, &large), 413),
+        ("in chunks", chunked("/orders", JSON, &parts), 413),
+        ("asking first", chunked("/orders", &asks, &parts), 413),
+        ("not signed in", ask("POST", "/admin/me", "", &large), 401),
+        ("no such route", ask("POST", "/nothing", "", &large), 404),
+    ] {
+        let mut client = Client::connect(server.addr).await;
+        let sent = client.send(&request).await;
+        assert!(sent, "{what}: the connection was closed");
+        let mut answer = client.answer(false).await;
+        if answer.status == Some(100) {
+            answer = client.answer(false).await;
         }
-        server.stop().await;
+        assert_eq!(answer.status, Some(status), "{what}");
     }
+    server.stop().await;
 }
 
 #[tokio::test]
 async fn a_client_cannot_go_on_sending_what_is_refused() {
-    for (framework, server, _) in everywhere().await {
-        let mut client = Client::connect(server.addr).await;
-        let head = format!("content-length: {}\r\n", u32::MAX);
-        let head = format!("POST /orders HTTP/1.1\r\nhost: t\r\n{JSON}{head}\r\n");
-        client.send(head.as_bytes()).await;
-        assert_eq!(client.answer(false).await.status, Some(413));
-        let endless = async {
-            while client.send(b"more").await {
-                sleep(Duration::from_millis(5)).await;
-            }
-        };
-        let ended = tokio::time::timeout(LIMIT, endless).await;
-        assert!(ended.is_ok(), "{framework:?} still reads");
-        server.stop().await;
-    }
+    let (server, _) = start().await;
+    let mut client = Client::connect(server.addr).await;
+    let head = format!("content-length: {}\r\n", u32::MAX);
+    let head = format!("POST /orders HTTP/1.1\r\nhost: t\r\n{JSON}{head}\r\n");
+    client.send(head.as_bytes()).await;
+    assert_eq!(client.answer(false).await.status, Some(413));
+    let endless = async {
+        while client.send(b"more").await {
+            sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let ended = tokio::time::timeout(LIMIT, endless).await;
+    assert!(ended.is_ok(), "still reads");
+    server.stop().await;
 }
 
 #[tokio::test]
@@ -749,19 +693,13 @@ async fn a_client_that_asks_first_is_not_told_to_send_what_nobody_reads() {
     };
     let routes = Routes::new("/").post("/", ignores, Access::Public);
     let service = routes.connect(&Clients::default()).unwrap();
-    for framework in Framework::ALL {
-        let server = framework.serve(service.clone()).await;
-        let mut client = Client::connect(server.addr).await;
-        let head =
-            "POST / HTTP/1.1\r\nhost: t\r\ncontent-length: 9\r\nexpect: 100-continue\r\n\r\n";
-        client.send(head.as_bytes()).await;
-        assert_eq!(
-            client.answer(false).await.status,
-            Some(200),
-            "{framework:?}"
-        );
-        server.stop().await;
-    }
+
+    let server = serve(service).await;
+    let mut client = Client::connect(server.addr).await;
+    let head = "POST / HTTP/1.1\r\nhost: t\r\ncontent-length: 9\r\nexpect: 100-continue\r\n\r\n";
+    client.send(head.as_bytes()).await;
+    assert_eq!(client.answer(false).await.status, Some(200));
+    server.stop().await;
 }
 
 /// The client says that 100 bytes follow, and sends one.
@@ -772,68 +710,66 @@ async fn a_body_that_does_not_arrive_holds_nothing_up() {
     clients.caller(who_is_calling);
     let limit = time_limit(Duration::from_millis(200));
     let service = routes.connect_with(&clients, &[limit]).unwrap();
-    for framework in Framework::ALL {
-        let server = framework.serve(service.clone()).await;
-        let mut open = Vec::new();
-        for (key, code) in [
-            ("", "UNAUTHORIZED"),
-            ("authorization: Bearer ann\r\n", "TIMEOUT"),
-        ] {
-            let mut client = Client::connect(server.addr).await;
-            let head = format!("POST / HTTP/1.1\r\nhost: t\r\n{key}content-length: 100\r\n\r\na");
-            client.send(head.as_bytes()).await;
-            let answer = client.answer(false).await;
-            assert!(answer.body.contains(code), "{framework:?}: {answer:?}");
-            open.push(client);
-        }
-        // Not even the stop waits for the rest.
-        server.stop().await;
+
+    let server = serve(service).await;
+    let mut open = Vec::new();
+    for (key, code) in [
+        ("", "UNAUTHORIZED"),
+        ("authorization: Bearer ann\r\n", "TIMEOUT"),
+    ] {
+        let mut client = Client::connect(server.addr).await;
+        let head = format!("POST / HTTP/1.1\r\nhost: t\r\n{key}content-length: 100\r\n\r\na");
+        client.send(head.as_bytes()).await;
+        let answer = client.answer(false).await;
+        assert!(answer.body.contains(code), "{answer:?}");
+        open.push(client);
     }
+    // Not even the stop waits for the rest.
+    server.stop().await;
 }
 
 #[tokio::test]
 async fn a_connection_can_be_used_again() {
-    for (framework, server, _) in everywhere().await {
-        // Several requests at once are answered in order.
-        let mut client = Client::connect(server.addr).await;
-        let both = [get("/items/1"), get("/items/2"), get("/items/3")].concat();
-        client.send(&both).await;
-        for id in 1..=3 {
-            let answer = client.answer(false).await;
-            assert_eq!(answer.body, format!(r#"{{"id":{id}}}"#), "{framework:?}");
-        }
-        // A panic that a layer turned into an answer does not end it.
-        assert_eq!(client.get("/boom").await.status, Some(500));
-        assert_eq!(client.get("/items/4").await.status, Some(200));
-        // Nor does a body that is not sent, or one that nobody reads.
-        for (request, status) in [
-            (get("/no-content"), 204),
-            (get("/not-modified"), 304),
-            (ask("POST", "/admin/me", "", b"hello"), 401),
-            (ask("POST", "/nothing", "", b"hello"), 404),
-        ] {
-            client.send(&request).await;
-            let answer = client.answer(false).await;
-            assert_eq!(answer.status, Some(status), "{framework:?}");
-            assert_eq!(answer.header("connection"), None, "{framework:?}, {status}");
-            let next = client.get("/items/5").await;
-            assert_eq!(next.body, r#"{"id":5}"#, "{framework:?} after {status}");
-        }
-
-        // The client asks before it sends a body.
-        for (length, first, then) in [(24, 100, Some(201)), (200_000, 413, None)] {
-            let mut client = Client::connect(server.addr).await;
-            let head = format!("content-length: {length}\r\nexpect: 100-continue\r\n");
-            let head = format!("POST /orders HTTP/1.1\r\nhost: t\r\n{JSON}{head}\r\n");
-            client.send(head.as_bytes()).await;
-            let answer = client.answer(false).await.status;
-            assert_eq!(answer, Some(first), "{framework:?}, {length}");
-            if let Some(then) = then {
-                client.send(br#"{"item":"tea","count":2}"#).await;
-                let answer = client.answer(false).await.status;
-                assert_eq!(answer, Some(then), "{framework:?}");
-            }
-        }
-        server.stop().await;
+    let (server, _) = start().await;
+    // Several requests at once are answered in order.
+    let mut client = Client::connect(server.addr).await;
+    let both = [get("/items/1"), get("/items/2"), get("/items/3")].concat();
+    client.send(&both).await;
+    for id in 1..=3 {
+        let answer = client.answer(false).await;
+        assert_eq!(answer.body, format!(r#"{{"id":{id}}}"#));
     }
+    // A panic that a layer turned into an answer does not end it.
+    assert_eq!(client.get("/boom").await.status, Some(500));
+    assert_eq!(client.get("/items/4").await.status, Some(200));
+    // Nor does a body that is not sent, or one that nobody reads.
+    for (request, status) in [
+        (get("/no-content"), 204),
+        (get("/not-modified"), 304),
+        (ask("POST", "/admin/me", "", b"hello"), 401),
+        (ask("POST", "/nothing", "", b"hello"), 404),
+    ] {
+        client.send(&request).await;
+        let answer = client.answer(false).await;
+        assert_eq!(answer.status, Some(status));
+        assert_eq!(answer.header("connection"), None, "{status}");
+        let next = client.get("/items/5").await;
+        assert_eq!(next.body, r#"{"id":5}"#, "after {status}");
+    }
+
+    // The client asks before it sends a body.
+    for (length, first, then) in [(24, 100, Some(201)), (200_000, 413, None)] {
+        let mut client = Client::connect(server.addr).await;
+        let head = format!("content-length: {length}\r\nexpect: 100-continue\r\n");
+        let head = format!("POST /orders HTTP/1.1\r\nhost: t\r\n{JSON}{head}\r\n");
+        client.send(head.as_bytes()).await;
+        let answer = client.answer(false).await.status;
+        assert_eq!(answer, Some(first), "{length}");
+        if let Some(then) = then {
+            client.send(br#"{"item":"tea","count":2}"#).await;
+            let answer = client.answer(false).await.status;
+            assert_eq!(answer, Some(then));
+        }
+    }
+    server.stop().await;
 }

@@ -14,6 +14,7 @@ use crate::server::routes::{
 use crate::{Error, Result};
 
 /// The function of an app that makes native routes of the kind `T`, and who may call them.
+#[derive(Clone)]
 pub(super) struct Native<T> {
     name: String,
     access: Access,
@@ -26,10 +27,9 @@ pub(super) struct Native<T> {
 struct Route(Next);
 
 impl<T: 'static> Native<T> {
-    /// `finish` turns what the function returns into `T`.
-    pub fn new<H, Args>(function: H, access: Access, finish: fn(H::Output) -> Result<T>) -> Self
+    pub fn new<H, Args>(function: H, access: Access) -> Self
     where
-        H: Handler<Start, Args, Output: 'static>,
+        H: Handler<Start, Args, Output = Result<T>>,
         Args: 'static,
     {
         let mut needs = H::needs();
@@ -38,7 +38,7 @@ impl<T: 'static> Native<T> {
             name: short::<H>(),
             access,
             needs,
-            build: erase(function, finish),
+            build: erase(function, |routes| routes),
         }
     }
 }

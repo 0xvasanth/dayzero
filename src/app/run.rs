@@ -7,13 +7,12 @@ use tokio::runtime::{Handle, Runtime};
 
 use crate::app::App;
 use crate::app::command::{self, Command};
-use crate::app::parts::ChosenServer;
 use crate::app::settings::{log_error, log_refusal};
 use crate::app::start::Ready;
 use crate::config::{Config, LogFormat};
 use crate::observability;
 use crate::runtime::{Shutdown, ShutdownTimings};
-use crate::server::adapters::{Plain, Serving};
+use crate::server::adapters;
 use crate::{Error, Result};
 
 impl App {
@@ -106,22 +105,26 @@ impl App {
     ) -> Result<()> {
         // Without a port no job starts either, so a second copy on one machine does nothing.
         let (listener, address) = open_port(&config.server.addr()).await?;
-        let server = self.server.filter(|_| command.takes_requests());
-        let server = server.unwrap_or_else(|| ChosenServer::new(Plain));
-        let (app, framework) = (self.name, server.name);
+        let (app, framework) = (self.name, adapters::NAME);
+        let Ready {
+            clients,
+            mut service,
+        } = ready;
+        if command.takes_requests() {
+            service.native = self.native;
+        }
         // Nor for routes that the framework refuses.
         let mounted = tokio::select! {
-            mounted = server.mount(&ready.service, &ready.clients) => mounted?,
+            mounted = adapters::mount(service) => mounted?,
             // The app's own functions build these routes, and may wait for something.
             () = shutdown.triggered() => return Ok(()),
         };
         if command.runs_jobs() {
-            self.jobs.start(&ready.clients, &config.jobs, &shutdown)?;
+            self.jobs.start(&clients, &config.jobs, &shutdown)?;
         }
         tracing::info!(app, %address, framework, ?command, "ready");
-        let mut serving = Serving::new(listener, ready.service, shutdown);
-        (serving.config, serving.clients) = (config.server, ready.clients);
-        let served = serving.answer(mounted).await;
+        let timeout = config.server.header_timeout();
+        let served = adapters::serve(listener, mounted, &shutdown, timeout).await;
         served.map_err(|error| error.into_start(framework))
     }
 }

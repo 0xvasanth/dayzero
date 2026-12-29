@@ -34,10 +34,6 @@ impl App {
         mistakes.extend(self.before_the_routes(has));
         mistakes.extend(self.own_clients(connects));
         mistakes.extend(self.missing_features(planned));
-        if self.server.is_none() && !self.routes.table().is_empty() {
-            let add = "the app has routes but names no web framework: add `App::server`";
-            mistakes.push(add.to_owned());
-        }
         if self.migrations.is_some() && config.database.is_none() {
             let add = "the app has migrations, but the settings have no section `database`";
             mistakes.push(add.to_owned());

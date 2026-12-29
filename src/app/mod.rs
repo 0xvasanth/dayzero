@@ -18,12 +18,12 @@ use std::future::ready;
 
 use serde::de::DeserializeOwned;
 
-use crate::app::parts::{ChosenServer, Provided, Step};
+use crate::app::parts::{Provided, Step};
 use crate::clients::database::{Migrations, Models, Plan};
 use crate::config::{Config, Loader};
 use crate::context::Caller;
 use crate::jobs::Jobs;
-use crate::server::adapters::Server;
+use crate::server::adapters::NativeRoutes;
 use crate::server::middleware::{IntoLayer, Layer};
 use crate::server::routes::{Handler, Request, Routes, WhoIsCalling};
 use crate::{Error, Result};
@@ -34,16 +34,13 @@ pub use start::Start;
 
 /// An app: its name, its routes, and everything dayzero brings around them.
 ///
-#[cfg_attr(feature = "axum", doc = "```no_run")]
-#[cfg_attr(not(feature = "axum"), doc = "```ignore")]
-/// use dayzero::{Axum, prelude::*};
+/// ```no_run
+/// use dayzero::prelude::*;
 ///
 /// async fn hello() -> &'static str { "hello" }
 ///
 /// fn app() -> App {
-///     App::new("notes")
-///         .server(Axum)
-///         .routes(Routes::new("/hello").get("/", hello, Access::Public))
+///     App::new("notes").routes(Routes::new("/hello").get("/", hello, Access::Public))
 /// }
 ///
 /// fn main() -> dayzero::Result<()> {
@@ -53,11 +50,12 @@ pub use start::Start;
 #[must_use = "an app does nothing until `run`"]
 pub struct App {
     name: String,
-    server: Option<ChosenServer>,
     caller: Option<WhoIsCalling>,
     layers: Vec<Layer>,
     provided: Vec<Provided>,
     routes: Routes,
+    /// Those written directly in the web framework.
+    pub(crate) native: NativeRoutes,
     health: Vec<(String, Step)>,
     on_start: Vec<Step>,
     on_stop: Vec<Step>,
@@ -82,11 +80,11 @@ impl App {
         Self {
             loader: Loader::for_app(&name),
             name,
-            server: None,
             caller: None,
             layers: Vec::new(),
             provided: Vec::new(),
             routes: Routes::default(),
+            native: NativeRoutes::default(),
             health: Vec::new(),
             on_start: Vec::new(),
             on_stop: Vec::new(),
@@ -145,13 +143,6 @@ impl App {
     /// Add jobs and their handlers. Call it once for each part of the app.
     pub fn jobs(mut self, jobs: Jobs) -> Self {
         self.jobs = self.jobs.and(jobs);
-        self
-    }
-
-    /// The web framework that the routes run on: `Axum`, or one of your own that is a
-    /// [`Server`].
-    pub fn server<S: Server>(mut self, server: S) -> Self {
-        self.server = Some(ChosenServer::new(server));
         self
     }
 

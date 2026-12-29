@@ -8,11 +8,10 @@ use axum::middleware::from_fn;
 use axum::routing::{MethodFilter, on_service};
 use tower::ServiceExt;
 
-use crate::app::Start;
-use crate::clients::Clients;
+use crate::app::{App, Start};
 use crate::runtime::panic;
+use crate::server::adapters::Mounted;
 use crate::server::adapters::native::{self, Native};
-use crate::server::adapters::{Mounted, Server};
 use crate::server::middleware::Next;
 use crate::server::routes::{Access, Body, Handler, Needs, Peer, Request, Service};
 use crate::{Error, Result};
@@ -27,32 +26,28 @@ const EVERY_METHOD: MethodFilter = MethodFilter::CONNECT
     .or(MethodFilter::PUT)
     .or(MethodFilter::TRACE);
 
-/// Run the app on [Axum](https://docs.rs/axum).
-///
-/// ```no_run
-/// use dayzero::{App, Axum};
-///
-/// fn main() -> dayzero::Result<()> {
-///     App::new("notes").server(Axum).run()
-/// }
-/// ```
-///
-/// Routes written directly in Axum run beside those of the app, see [`with`](Self::with).
-#[must_use = "hand it to `App::server`"]
-pub struct Axum {
-    native: Vec<Native<Router>>,
+/// Its name, for the log.
+pub(crate) const NAME: &str = "Axum";
+
+/// The routes of an app that are written directly in Axum.
+#[derive(Clone, Default)]
+pub(crate) struct NativeRoutes(Vec<Native<Router>>);
+
+impl NativeRoutes {
+    /// What they ask for, for the start check.
+    pub fn needs(&self) -> Needs {
+        native::needs(&self.0)
+    }
 }
 
-/// Axum, for `App::server(Axum)`.
-#[allow(non_upper_case_globals)]
-pub const Axum: Axum = Axum { native: Vec::new() };
-
-impl Axum {
-    /// Add routes written directly in Axum, with one access rule for all of them.
+impl App {
+    /// Add routes written directly in [Axum](https://docs.rs/axum), with one access rule for all
+    /// of them. It is for routes that an app already has. New ones belong into
+    /// [`routes`](Self::routes), which names no framework.
     ///
-    /// `routes` runs at start and can ask for clients like the functions of `App::provide`. The
-    /// command `check` runs it too, without the migrations and `App::on_start`, so what reads a
-    /// table belongs into the handlers.
+    /// `routes` runs at start and can ask for clients like the functions of
+    /// [`provide`](Self::provide). The command `check` runs it too, without the migrations and
+    /// [`on_start`](Self::on_start), so what reads a table belongs into the handlers.
     ///
     /// The layers of the app run around these routes too. A handler reads who is calling with
     /// `Extension<Caller>` if `access` is not public, and the id of the request with
@@ -63,50 +58,59 @@ impl Axum {
     ///
     /// ```
     /// use axum::{Router, routing::get};
-    /// use dayzero::{Access, App, Axum, Result};
+    /// use dayzero::{Access, App, Result};
     ///
     /// async fn old_routes() -> Result<Router> {
     ///     Ok(Router::new().route("/old", get(|| async { "still here" })))
     /// }
     ///
-    /// let app = App::new("notes").server(Axum.with(old_routes, Access::Public));
+    /// let app = App::new("notes").axum_routes(old_routes, Access::Public);
     /// ```
-    pub fn with<Args: 'static>(
+    pub fn axum_routes<Args: 'static>(
         mut self,
         routes: impl Handler<Start, Args, Output = Result<Router>>,
         access: Access,
     ) -> Self {
-        self.native
-            .push(Native::new(routes, access, |router| router));
+        self.native.0.push(Native::new(routes, access));
         self
     }
 }
 
-impl Server for Axum {
-    const NAME: &'static str = "Axum";
-
-    fn needs(&self) -> Needs {
-        native::needs(&self.native)
+impl Service {
+    /// Add routes written directly in Axum, as [`App::axum_routes`] does. Only
+    /// [`serve`](Self::serve) answers them.
+    pub fn axum_routes<Args: 'static>(
+        mut self,
+        routes: impl Handler<Start, Args, Output = Result<Router>>,
+        access: Access,
+    ) -> Self {
+        self.native.0.push(Native::new(routes, access));
+        self
     }
+}
 
-    async fn mount(self, own: Service, clients: &Clients) -> Result<Mounted> {
-        let mut router = Router::new();
-        for (access, routes) in native::build(&self.native, clients).await? {
-            router = merge(router, layered(routes, &own, access)?).await?;
-        }
-        if !self.native.is_empty() {
-            // Axum then finds addresses that both have, and prefers the more exact one.
-            let every = on_service(EVERY_METHOD, own.clone()).fallback_service(own.clone());
-            let paths = own.paths().iter();
-            let paths = paths.fold(Router::new(), |all, path| all.route(path, every.clone()));
-            router = merge(router, paths).await?;
-        }
-        let router = router.fallback_service(own);
-        Ok(Mounted::new(ServiceExt::<Request>::map_response(
-            router,
-            |answer: axum::response::Response| answer.map(Body::new),
-        )))
+/// Put the routes into Axum, together with those written directly in it. This finds what is wrong
+/// with them, so an app does it before it runs the first job.
+pub(crate) async fn mount(mut own: Service) -> Result<Mounted> {
+    // Axum copies the service for every request, which needs neither of them.
+    let NativeRoutes(native) = std::mem::take(&mut own.native);
+    let clients = std::mem::take(&mut own.clients);
+    let mut router = Router::new();
+    for (access, routes) in native::build(&native, &clients).await? {
+        router = merge(router, layered(routes, &own, access)?).await?;
     }
+    if !native.is_empty() {
+        // Axum then finds addresses that both have, and prefers the more exact one.
+        let every = on_service(EVERY_METHOD, own.clone()).fallback_service(own.clone());
+        let paths = own.paths().iter();
+        let paths = paths.fold(Router::new(), |all, path| all.route(path, every.clone()));
+        router = merge(router, paths).await?;
+    }
+    let router = router.fallback_service(own);
+    Ok(Mounted::new(ServiceExt::<Request>::map_response(
+        router,
+        |answer: axum::response::Response| answer.map(Body::new),
+    )))
 }
 
 /// Axum panics when both have the same address, and its message names it.

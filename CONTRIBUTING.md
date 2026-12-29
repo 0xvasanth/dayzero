@@ -33,17 +33,21 @@ for what is tested from outside, as an app uses it.
 
 ## Another web framework
 
-It is one file in `server/adapters/` with the name of the framework, such as `axum.rs`, and one
-feature. The file has the type that an app gives to `App::server`, and its `Server`. That takes the
-routes of dayzero, which are a Tower service, and returns what answers all requests, which is one too.
+An app never names the framework. The feature that is turned on chooses it, and
+`src/server/adapters/axum.rs` is the only file that names Axum. To move to another framework, write one
+file next to it, with a feature of its own, and choose it in `adapters/mod.rs`. The file has:
+
+- `mount`, which takes the routes of dayzero and returns what answers all requests. Both are Tower
+  services.
+- `NativeRoutes` and a method like `App::axum_routes`, for routes that are written directly in the
+  framework. They go through `native.rs`.
+
 The port, the time limits, the stop and WebSockets are not its concern: `connections.rs` does them for
-every framework. Routes that are written directly in the framework go through `native.rs`.
+every framework.
 
 These lists name it as well:
 
 - `LIBRARIES` in [`tests/structure.rs`](tests/structure.rs).
-- `Framework` in [`tests/support/server/mod.rs`](tests/support/server/mod.rs), and `check` in
-  [`src/server/adapters/tests.rs`](src/server/adapters/tests.rs). The same tests then run on it.
 - `full` in [`Cargo.toml`](Cargo.toml), and the tables of features in the README and in
   [`src/lib.rs`](src/lib.rs).
 

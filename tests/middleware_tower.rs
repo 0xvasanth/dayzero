@@ -7,7 +7,6 @@ mod support;
 use std::time::Duration;
 
 use dayzero::prelude::*;
-use dayzero::server::adapters::Plain;
 use dayzero::server::routes::Service;
 use dayzero::testing::TestApp;
 use http::{Method, StatusCode};
@@ -83,7 +82,6 @@ async fn cors_around_an_app_is_on_the_answer_to_a_panic_too() {
     let routes = Routes::new("/").get("/broken", broken, Access::Public);
     let routes = routes.get("/missing", missing, Access::Public);
     let app = App::new("notes")
-        .server(Plain)
         .layer(CorsLayer::new().allow_origin(Any))
         .routes(routes);
     let app = TestApp::new(app).start().await.unwrap();

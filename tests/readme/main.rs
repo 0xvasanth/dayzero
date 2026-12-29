@@ -14,11 +14,10 @@ mod db;
 mod notes;
 mod users;
 
-use dayzero::{Axum, prelude::*};
+use dayzero::prelude::*;
 
 pub fn app() -> App {
     App::new("notes")
-        .server(Axum)
         .migrations(db::Migrator)
         .caller(users::who_is_calling)
         .routes(notes::routes())
@@ -122,7 +121,7 @@ async fn a_client_of_the_apps_own_calls_its_service() {
         Reply::status(200).body(format!("rain, {}", request.target))
     })
     .await;
-    let app = weather::add_to(App::new("weather").server(Axum));
+    let app = weather::add_to(App::new("weather"));
     let app = TestApp::new(app)
         .replace(Storage::temporary())
         .set("weather.url", format!("{}/today", service.url))

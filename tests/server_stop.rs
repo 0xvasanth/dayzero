@@ -1,4 +1,4 @@
-//! How a server stops, on every web framework and without one.
+//! How a server stops.
 
 mod support {
     pub mod server;
@@ -7,6 +7,7 @@ mod support {
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use dayzero::config::Config;
 use dayzero::prelude::*;
 use dayzero::runtime::{Shutdown, ShutdownTimings};
 use dayzero::server::middleware::{IdempotencyConfig, Per, idempotency};
@@ -18,7 +19,7 @@ use tokio::sync::Notify;
 use tokio::time::{sleep, timeout};
 
 use support::server::wire::{Client, ask, get};
-use support::server::{Framework, LIMIT, Running, no_delay};
+use support::server::{LIMIT, Running, no_delay, serve, serve_until};
 
 #[derive(Clone, Default)]
 struct Events(Arc<Mutex<Vec<&'static str>>>);
@@ -50,12 +51,12 @@ const fn ms(millis: u64) -> Duration {
     Duration::from_millis(millis)
 }
 
-fn timings(drain_delay: Duration, grace_period: Duration) -> ShutdownTimings {
-    ShutdownTimings {
+fn stops_after(drain_delay: Duration, grace_period: Duration) -> Shutdown {
+    Shutdown::new(ShutdownTimings {
         drain_delay,
         grace_period,
         cleanup_timeout: Duration::from_secs(5),
-    }
+    })
 }
 
 fn connect(routes: Routes) -> Service {
@@ -80,239 +81,212 @@ fn record_cleanup(shutdown: &Shutdown, events: &Events) {
 
 #[tokio::test]
 async fn an_open_request_finishes_while_new_connections_are_refused() {
-    for framework in Framework::ALL {
-        let events = Events::default();
-        let (started, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
-        let handler = {
-            let (events, started, release) = (events.clone(), started.clone(), release.clone());
-            move || {
-                let events = events.clone();
-                let started = started.clone();
-                let release = release.clone();
-                async move {
-                    started.notify_one();
-                    release.notified().await;
-                    events.push("request");
-                    "done"
-                }
+    let events = Events::default();
+    let (started, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let handler = {
+        let (events, started, release) = (events.clone(), started.clone(), release.clone());
+        move || {
+            let events = events.clone();
+            let started = started.clone();
+            let release = release.clone();
+            async move {
+                started.notify_one();
+                release.notified().await;
+                events.push("request");
+                "done"
             }
-        };
-        let service = connect(Routes::new("/").get("/", handler, Access::Public));
-        let server = framework.serve(service).await;
-        record_cleanup(&server.shutdown, &events);
-        let mut client = Client::connect(server.addr).await;
-        client.send(&get("/")).await;
-        started.notified().await;
+        }
+    };
+    let service = connect(Routes::new("/").get("/", handler, Access::Public));
+    let server = serve(service).await;
+    record_cleanup(&server.shutdown, &events);
+    let mut client = Client::connect(server.addr).await;
+    client.send(&get("/")).await;
+    started.notified().await;
 
-        server.shutdown.trigger();
-        let refused = async {
-            while TcpStream::connect(server.addr).await.is_ok() {
-                sleep(ms(5)).await;
-            }
-        };
-        let refused = timeout(LIMIT, refused).await;
-        refused.expect("the listener stayed open");
-        assert!(!server.task.is_finished(), "{framework:?}");
+    server.shutdown.trigger();
+    let refused = async {
+        while TcpStream::connect(server.addr).await.is_ok() {
+            sleep(ms(5)).await;
+        }
+    };
+    let refused = timeout(LIMIT, refused).await;
+    refused.expect("the listener stayed open");
+    assert!(!server.task.is_finished());
 
-        release.notify_one();
-        let answer = client.answer(false).await;
-        assert_eq!(answer.status, Some(200), "{framework:?}");
-        assert_eq!(answer.header("connection"), Some("close"), "{framework:?}");
-        assert_eq!(answer.body, "done");
-        stop(server).await;
-        assert_eq!(events.list(), ["request", "cleanup"], "{framework:?}");
-    }
+    release.notify_one();
+    let answer = client.answer(false).await;
+    assert_eq!(answer.status, Some(200));
+    assert_eq!(answer.header("connection"), Some("close"));
+    assert_eq!(answer.body, "done");
+    stop(server).await;
+    assert_eq!(events.list(), ["request", "cleanup"]);
 }
 
 #[tokio::test]
 async fn requests_are_answered_during_the_drain_delay() {
-    for framework in Framework::ALL {
-        let drain = ms(500);
-        let server = framework
-            .serve_with(connect(hello()), timings(drain, LIMIT), |_| {})
-            .await;
-        let mut existing = Client::connect(server.addr).await;
-        assert_eq!(existing.get("/").await.body, "hello");
+    let drain = ms(500);
+    let server = serve_until(connect(hello()), stops_after(drain, LIMIT)).await;
+    let mut existing = Client::connect(server.addr).await;
+    assert_eq!(existing.get("/").await.body, "hello");
 
-        let start = Instant::now();
-        server.shutdown.trigger();
-        let mut new = Client::connect(server.addr).await;
-        for client in [&mut existing, &mut new] {
-            for _ in 0..2 {
-                assert_eq!(client.get("/").await.body, "hello", "{framework:?}");
-            }
+    let start = Instant::now();
+    server.shutdown.trigger();
+    let mut new = Client::connect(server.addr).await;
+    for client in [&mut existing, &mut new] {
+        for _ in 0..2 {
+            assert_eq!(client.get("/").await.body, "hello");
         }
-        server.stopped().await;
-        assert!(
-            start.elapsed() >= drain,
-            "{framework:?} cut the delay short"
-        );
     }
+    server.stopped().await;
+    assert!(start.elapsed() >= drain, "cut the delay short");
 }
 
 #[tokio::test]
 async fn stuck_requests_are_dropped_after_the_grace_period_and_before_cleanup() {
-    for framework in Framework::ALL {
-        let events = Events::default();
-        let started = Arc::new(Notify::new());
-        let handler = {
-            let (events, started) = (events.clone(), started.clone());
-            move || {
-                let events = events.clone();
-                let started = started.clone();
-                async move {
-                    let _guard = events.on_drop("handler dropped");
-                    started.notify_one();
-                    std::future::pending::<()>().await;
-                }
-            }
-        };
-        // Sends its headers and first chunk, then hangs.
-        let streaming = {
+    let events = Events::default();
+    let started = Arc::new(Notify::new());
+    let handler = {
+        let (events, started) = (events.clone(), started.clone());
+        move || {
             let events = events.clone();
-            move || {
-                let events = events.clone();
-                async move {
-                    let guard = events.on_drop("body dropped");
-                    let hang = stream::pending().inspect(move |_: &std::io::Result<_>| {
-                        let _ = &guard;
-                    });
-                    let chunk = stream::iter([Ok("chunk".into())]);
-                    Response::new(Body::from_stream(chunk.chain(hang)))
-                }
+            let started = started.clone();
+            async move {
+                let _guard = events.on_drop("handler dropped");
+                started.notify_one();
+                std::future::pending::<()>().await;
             }
-        };
-        let routes = Routes::new("/").get("/stuck", handler, Access::Public).get(
-            "/stream",
-            streaming,
-            Access::Public,
-        );
-        let grace = ms(150);
-        let server = framework
-            .serve_with(connect(routes), timings(Duration::ZERO, grace), |_| {})
-            .await;
-        record_cleanup(&server.shutdown, &events);
-        let mut stuck = Client::connect(server.addr).await;
-        let mut stream = Client::connect(server.addr).await;
-        stuck.send(&get("/stuck")).await;
-        started.notified().await;
-        stream.send(&get("/stream")).await;
-        assert!(stream.until("chunk").await);
+        }
+    };
+    // Sends its headers and first chunk, then hangs.
+    let streaming = {
+        let events = events.clone();
+        move || {
+            let events = events.clone();
+            async move {
+                let guard = events.on_drop("body dropped");
+                let hang = stream::pending().inspect(move |_: &std::io::Result<_>| {
+                    let _ = &guard;
+                });
+                let chunk = stream::iter([Ok("chunk".into())]);
+                Response::new(Body::from_stream(chunk.chain(hang)))
+            }
+        }
+    };
+    let routes = Routes::new("/").get("/stuck", handler, Access::Public).get(
+        "/stream",
+        streaming,
+        Access::Public,
+    );
+    let grace = ms(150);
+    let server = serve_until(connect(routes), stops_after(Duration::ZERO, grace)).await;
+    record_cleanup(&server.shutdown, &events);
+    let mut stuck = Client::connect(server.addr).await;
+    let mut stream = Client::connect(server.addr).await;
+    stuck.send(&get("/stuck")).await;
+    started.notified().await;
+    stream.send(&get("/stream")).await;
+    assert!(stream.until("chunk").await);
 
-        let start = Instant::now();
-        stop(server).await;
-        let elapsed = start.elapsed();
-        assert!(elapsed >= grace, "{framework:?} cut the grace period short");
-        assert!(elapsed < ms(1000), "{framework:?} took {elapsed:?}");
-        assert_eq!(stuck.rest().await, "", "no answer for a dropped request");
-        let rest = stream.rest().await;
-        assert!(
-            !rest.ends_with("0\r\n\r\n"),
-            "{framework:?}: looks complete"
-        );
+    let start = Instant::now();
+    stop(server).await;
+    let elapsed = start.elapsed();
+    assert!(elapsed >= grace, "cut the grace period short");
+    assert!(elapsed < ms(1000), "took {elapsed:?}");
+    assert_eq!(stuck.rest().await, "", "no answer for a dropped request");
+    let rest = stream.rest().await;
+    assert!(!rest.ends_with("0\r\n\r\n"), "looks complete");
 
-        let mut events = events.list();
-        assert_eq!(events.pop(), Some("cleanup"), "{framework:?}");
-        events.sort_unstable();
-        assert_eq!(events, ["body dropped", "handler dropped"], "{framework:?}");
-    }
+    let mut events = events.list();
+    assert_eq!(events.pop(), Some("cleanup"));
+    events.sort_unstable();
+    assert_eq!(events, ["body dropped", "handler dropped"]);
 }
 
 #[tokio::test]
 async fn idle_connections_do_not_hold_up_the_stop() {
-    for framework in Framework::ALL {
-        let server = framework
-            .serve_with(
-                connect(hello()),
-                timings(Duration::ZERO, Duration::from_secs(60)),
-                |_| {},
-            )
-            .await;
-        let mut unused = Client::connect(server.addr).await;
-        // Connected after `unused`, so its answer shows that both were accepted.
-        let mut keep_alive = Client::connect(server.addr).await;
-        keep_alive.get("/").await;
-        server.stop().await;
-        assert_eq!(keep_alive.rest().await, "", "{framework:?}");
-        assert_eq!(unused.rest().await, "", "{framework:?}");
-    }
+    let server = serve_until(
+        connect(hello()),
+        stops_after(Duration::ZERO, Duration::from_secs(60)),
+    )
+    .await;
+    let mut unused = Client::connect(server.addr).await;
+    // Connected after `unused`, so its answer shows that both were accepted.
+    let mut keep_alive = Client::connect(server.addr).await;
+    keep_alive.get("/").await;
+    server.stop().await;
+    assert_eq!(keep_alive.rest().await, "");
+    assert_eq!(unused.rest().await, "");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_server_stops_even_when_a_handler_blocks_its_thread() {
-    for framework in Framework::ALL {
-        let started = Arc::new(Notify::new());
-        let (release, blocked) = mpsc::channel::<()>();
-        let blocked = Arc::new(Mutex::new(blocked));
-        let handler = {
+    let started = Arc::new(Notify::new());
+    let (release, blocked) = mpsc::channel::<()>();
+    let blocked = Arc::new(Mutex::new(blocked));
+    let handler = {
+        let started = started.clone();
+        move || {
             let started = started.clone();
-            move || {
-                let started = started.clone();
-                let blocked = blocked.clone();
-                async move {
-                    started.notify_one();
-                    let _ = blocked.lock().unwrap().recv();
-                }
+            let blocked = blocked.clone();
+            async move {
+                started.notify_one();
+                let _ = blocked.lock().unwrap().recv();
             }
-        };
-        let service = connect(Routes::new("/").get("/", handler, Access::Public));
-        let server = framework
-            .serve_with(service, timings(Duration::ZERO, ms(50)), |_| {})
-            .await;
-        let mut client = Client::connect(server.addr).await;
-        client.send(&get("/")).await;
-        started.notified().await;
-        server.stop().await;
-        drop(release);
-    }
+        }
+    };
+    let service = connect(Routes::new("/").get("/", handler, Access::Public));
+    let server = serve_until(service, stops_after(Duration::ZERO, ms(50))).await;
+    let mut client = Client::connect(server.addr).await;
+    client.send(&get("/")).await;
+    started.notified().await;
+    server.stop().await;
+    drop(release);
 }
 
 #[tokio::test]
 async fn a_server_that_is_stopped_before_it_starts_ends_at_once() {
-    for framework in Framework::ALL {
-        let server = framework
-            .serve_with(connect(hello()), no_delay(), |app| app.shutdown.trigger())
-            .await;
-        server.stopped().await;
-    }
+    let shutdown = Shutdown::new(no_delay());
+    shutdown.trigger();
+    let server = serve_until(connect(hello()), shutdown).await;
+    server.stopped().await;
+}
+
+fn with_a_header_timeout_of_a_second(routes: Routes) -> Service {
+    let mut config = Config::default();
+    config.server.header_timeout_secs = 1;
+    let mut clients = Clients::default();
+    clients.insert(config);
+    routes.connect(&clients).unwrap()
 }
 
 #[tokio::test]
 async fn connections_without_complete_headers_are_closed_after_the_header_timeout() {
-    for framework in Framework::ALL {
-        let server = framework
-            .serve_with(connect(hello()), no_delay(), |app| {
-                app.config.header_timeout_secs = 1;
-            })
-            .await;
-        let start = Instant::now();
-        let silent = async { Client::connect(server.addr).await.rest().await };
-        // Keeps sending, but never finishes the headers: progress must not extend the limit.
-        let trickling = async {
-            let mut client = Client::connect(server.addr).await;
-            client.send(b"GET / HTTP/1.1\r\nx-slow: ").await;
-            while client.send(b"a").await {
-                sleep(ms(20)).await;
-            }
-        };
-        let idle = async {
-            let mut client = Client::connect(server.addr).await;
-            assert_eq!(client.get("/").await.body, "hello");
-            client.rest().await
-        };
-        let closed = async { tokio::join!(silent, trickling, idle) };
-        // The client reads for 5 seconds, so a connection that stays open leaves a mark.
-        let (silent, (), idle) = timeout(LIMIT, closed).await.expect("not closed");
-        assert!(
-            start.elapsed() >= ms(1000),
-            "{framework:?} closed too early"
-        );
-        for received in [silent, idle] {
-            let wrong = received.contains("200 OK") || received.contains("no answer in time");
-            assert!(!wrong, "{framework:?}: {received}");
+    let server = serve(with_a_header_timeout_of_a_second(hello())).await;
+    let start = Instant::now();
+    let silent = async { Client::connect(server.addr).await.rest().await };
+    // Keeps sending, but never finishes the headers: progress must not extend the limit.
+    let trickling = async {
+        let mut client = Client::connect(server.addr).await;
+        client.send(b"GET / HTTP/1.1\r\nx-slow: ").await;
+        while client.send(b"a").await {
+            sleep(ms(20)).await;
         }
-        server.stop().await;
+    };
+    let idle = async {
+        let mut client = Client::connect(server.addr).await;
+        assert_eq!(client.get("/").await.body, "hello");
+        client.rest().await
+    };
+    let closed = async { tokio::join!(silent, trickling, idle) };
+    // The client reads for 5 seconds, so a connection that stays open leaves a mark.
+    let (silent, (), idle) = timeout(LIMIT, closed).await.expect("not closed");
+    assert!(start.elapsed() >= ms(1000), "closed too early");
+    for received in [silent, idle] {
+        let wrong = received.contains("200 OK") || received.contains("no answer in time");
+        assert!(!wrong, "{received}");
     }
+    server.stop().await;
 }
 
 #[tokio::test]
@@ -337,41 +311,31 @@ async fn the_header_timeout_does_not_cut_off_slow_handlers_uploads_or_streams() 
             Access::Public,
         )
         .get("/stream", stream, Access::Public);
-    let check = |framework: Framework| {
-        let service = connect(routes.clone());
-        async move {
-            let server = framework
-                .serve_with(service, no_delay(), |app| {
-                    app.config.header_timeout_secs = 1
-                })
-                .await;
-            let slow = async {
-                let mut client = Client::connect(server.addr).await;
-                // Twice, to show that a finished request leaves the connection usable.
-                for _ in 0..2 {
-                    assert_eq!(client.get("/slow").await.body, "slow", "{framework:?}");
-                }
-            };
-            let upload = async {
-                let mut client = Client::connect(server.addr).await;
-                let head = b"POST /upload HTTP/1.1\r\nhost: test\r\ncontent-length: 4\r\n\r\n";
-                client.send(head).await;
-                for byte in b"body" {
-                    sleep(step).await;
-                    client.stream.write_all(&[*byte]).await.unwrap();
-                }
-                assert_eq!(client.answer(false).await.body, "body", "{framework:?}");
-            };
-            let stream = async {
-                let answer = Client::connect(server.addr).await.get("/stream").await;
-                assert_eq!(answer.body, "abcend", "{framework:?}");
-                assert!(answer.complete, "{framework:?}");
-            };
-            tokio::join!(slow, upload, stream);
-            server.stop().await;
+    let server = serve(with_a_header_timeout_of_a_second(routes)).await;
+    let slow = async {
+        let mut client = Client::connect(server.addr).await;
+        // Twice, to show that a finished request leaves the connection usable.
+        for _ in 0..2 {
+            assert_eq!(client.get("/slow").await.body, "slow");
         }
     };
-    futures::future::join_all(Framework::ALL.iter().map(|framework| check(*framework))).await;
+    let upload = async {
+        let mut client = Client::connect(server.addr).await;
+        let head = b"POST /upload HTTP/1.1\r\nhost: test\r\ncontent-length: 4\r\n\r\n";
+        client.send(head).await;
+        for byte in b"body" {
+            sleep(step).await;
+            client.stream.write_all(&[*byte]).await.unwrap();
+        }
+        assert_eq!(client.answer(false).await.body, "body");
+    };
+    let stream = async {
+        let answer = Client::connect(server.addr).await.get("/stream").await;
+        assert_eq!(answer.body, "abcend");
+        assert!(answer.complete);
+    };
+    tokio::join!(slow, upload, stream);
+    server.stop().await;
 }
 
 #[tokio::test]
@@ -383,7 +347,7 @@ async fn an_idle_connection_stays_open_for_75_seconds() {
         tokio::time::resume();
     }
 
-    let server = Framework::Plain.serve(connect(hello())).await;
+    let server = serve(connect(hello())).await;
     let mut client = Client::connect(server.addr).await;
     // The answer shows that the server is now waiting for the next request.
     client.get("/").await;
@@ -398,11 +362,7 @@ async fn an_idle_connection_stays_open_for_75_seconds() {
 
 /// Serve one request and one task, each ending this long after shutdown begins, and return
 /// what happened and how long it took.
-async fn together(
-    framework: Framework,
-    request: Duration,
-    task: Duration,
-) -> (Vec<&'static str>, String, Duration) {
+async fn together(request: Duration, task: Duration) -> (Vec<&'static str>, String, Duration) {
     let events = Events::default();
     let started = Arc::new(Notify::new());
     let trigger = Arc::new(Notify::new());
@@ -422,9 +382,7 @@ async fn together(
         }
     };
     let service = connect(Routes::new("/").get("/", handler, Access::Public));
-    let server = framework
-        .serve_with(service, timings(Duration::ZERO, GRACE), |_| {})
-        .await;
+    let server = serve_until(service, stops_after(Duration::ZERO, GRACE)).await;
     record_cleanup(&server.shutdown, &events);
     let done = events.clone();
     server.shutdown.spawn("worker", move |shutdown| async move {
@@ -448,80 +406,62 @@ const GRACE: Duration = ms(1000);
 
 #[tokio::test]
 async fn the_hooks_run_after_both_requests_and_tasks() {
-    for framework in Framework::ALL {
-        let (events, body, elapsed) = together(*framework, ms(100), ms(500)).await;
-        assert_eq!(events, ["request", "task", "cleanup"], "{framework:?}");
-        assert_eq!(body, "done", "{framework:?}");
-        assert!(
-            elapsed >= ms(500) && elapsed < GRACE,
-            "{framework:?}: {elapsed:?}"
-        );
+    let (events, body, elapsed) = together(ms(100), ms(500)).await;
+    assert_eq!(events, ["request", "task", "cleanup"]);
+    assert_eq!(body, "done");
+    assert!(elapsed >= ms(500) && elapsed < GRACE, "{elapsed:?}");
 
-        let (events, _, elapsed) = together(*framework, ms(500), ms(100)).await;
-        assert_eq!(events, ["task", "request", "cleanup"], "{framework:?}");
-        assert!(elapsed < GRACE, "{framework:?}: {elapsed:?}");
-    }
+    let (events, _, elapsed) = together(ms(500), ms(100)).await;
+    assert_eq!(events, ["task", "request", "cleanup"]);
+    assert!(elapsed < GRACE, "{elapsed:?}");
 }
 
 #[tokio::test]
 async fn requests_and_tasks_share_one_grace_period() {
-    for framework in Framework::ALL {
-        let most = GRACE + ms(700);
-        let (events, _, elapsed) = together(*framework, ms(60_000), ms(60_000)).await;
-        assert_eq!(events, ["cleanup"], "{framework:?}");
-        assert!(
-            elapsed >= GRACE && elapsed < most,
-            "{framework:?}: {elapsed:?}"
-        );
+    let most = GRACE + ms(700);
+    let (events, _, elapsed) = together(ms(60_000), ms(60_000)).await;
+    assert_eq!(events, ["cleanup"]);
+    assert!(elapsed >= GRACE && elapsed < most, "{elapsed:?}");
 
-        // The request uses most of it, so the task does not get a full one after that.
-        let (events, _, elapsed) = together(*framework, ms(700), ms(60_000)).await;
-        assert_eq!(events, ["request", "cleanup"], "{framework:?}");
-        assert!(
-            elapsed >= GRACE && elapsed < most,
-            "{framework:?}: {elapsed:?}"
-        );
-    }
+    // The request uses most of it, so the task does not get a full one after that.
+    let (events, _, elapsed) = together(ms(700), ms(60_000)).await;
+    assert_eq!(events, ["request", "cleanup"]);
+    assert!(elapsed >= GRACE && elapsed < most, "{elapsed:?}");
 }
 
 /// With an `Idempotency-Key` the handler goes on without its client, so the stop has to know it.
 #[tokio::test]
 async fn a_payment_whose_client_has_left_is_finished_before_the_cleanup() {
-    for framework in Framework::ALL {
-        let events = Events::default();
-        let started = Arc::new(Notify::new());
-        let pay = {
+    let events = Events::default();
+    let started = Arc::new(Notify::new());
+    let pay = {
+        let (events, started) = (events.clone(), started.clone());
+        move || {
             let (events, started) = (events.clone(), started.clone());
-            move || {
-                let (events, started) = (events.clone(), started.clone());
-                async move {
-                    started.notify_one();
-                    sleep(ms(500)).await;
-                    events.push("paid");
-                }
+            async move {
+                started.notify_one();
+                sleep(ms(500)).await;
+                events.push("paid");
             }
-        };
-        let once = idempotency(IdempotencyConfig::default(), Per::client());
-        let routes = Routes::new("/").post("/", pay, Access::Public).layer(once);
-        // As `App` does it: the layers find the stop among the clients.
-        let shutdown = Shutdown::new(no_delay());
-        let mut clients = Clients::default();
-        clients.insert(shutdown.clone());
-        let service = routes.connect(&clients).unwrap();
-        let own = shutdown.clone();
-        let server = framework
-            .serve_with(service, no_delay(), |app| app.shutdown = own)
-            .await;
-        record_cleanup(&shutdown, &events);
+        }
+    };
+    let once = idempotency(IdempotencyConfig::default(), Per::client());
+    let routes = Routes::new("/").post("/", pay, Access::Public).layer(once);
+    // As `App` does it: the layers find the stop among the clients.
+    let shutdown = Shutdown::new(no_delay());
+    let mut clients = Clients::default();
+    clients.insert(shutdown.clone());
+    let service = routes.connect(&clients).unwrap();
+    let server = serve_until(service, shutdown.clone()).await;
+    record_cleanup(&shutdown, &events);
 
-        let mut client = Client::connect(server.addr).await;
-        let request = ask("POST", "/", "idempotency-key: k\r\n", b"{}");
-        client.send(&request).await;
-        started.notified().await;
-        drop(client);
-        shutdown.trigger();
-        server.stopped().await;
-        shutdown.run_cleanup().await;
-        assert_eq!(events.list(), ["paid", "cleanup"], "{framework:?}");
-    }
+    let mut client = Client::connect(server.addr).await;
+    let request = ask("POST", "/", "idempotency-key: k\r\n", b"{}");
+    client.send(&request).await;
+    started.notified().await;
+    drop(client);
+    shutdown.trigger();
+    server.stopped().await;
+    shutdown.run_cleanup().await;
+    assert_eq!(events.list(), ["paid", "cleanup"]);
 }

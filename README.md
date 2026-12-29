@@ -46,11 +46,10 @@ mod db;
 mod notes;
 mod users;
 
-use dayzero::{Axum, prelude::*};
+use dayzero::prelude::*;
 
 pub fn app() -> App {
     App::new("notes")
-        .server(Axum)
         .migrations(db::Migrator)
         .caller(users::who_is_calling)
         .routes(notes::routes())
@@ -181,7 +180,7 @@ A feature makes something available, and its section in the settings turns it on
 | Feature | What you get | Settings |
 | --- | --- | --- |
 | **Web framework** | | |
-| `axum` | Runs the app on Axum. Routes written directly in Axum can join it | `server` |
+| `axum` | Runs the app on Axum. Routes written directly in Axum can join it with `App::axum_routes` | `server` |
 | **Database** | | |
 | `seaorm` | SeaORM: connection, migrations, transactions. Take it together with `postgres` | `database` |
 | `toasty` | Toasty: the same, also together with `postgres` | `database` |

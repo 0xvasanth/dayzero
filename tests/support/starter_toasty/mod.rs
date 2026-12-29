@@ -8,14 +8,13 @@ mod handlers;
 mod routes;
 mod schema;
 
-use dayzero::{Axum, prelude::*, toasty};
+use dayzero::{prelude::*, toasty};
 
 use crate::jobs;
 use db::entities::{note::Note, user::User};
 
 pub fn app() -> App {
     App::new("notes")
-        .server(Axum)
         .migrations(db::migrations())
         .models(toasty::models!(Note, User))
         .caller(handlers::users::who_is_calling)

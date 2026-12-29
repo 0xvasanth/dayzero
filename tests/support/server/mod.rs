@@ -1,11 +1,9 @@
-//! Runs routes on a real port, with every web framework and without one.
+//! Runs routes on a real port.
 //!
 //! ```ignore
-//! for framework in Framework::ALL {
-//!     let server = framework.serve(service.clone()).await;
-//!     // ... talk to `server.addr`
-//!     server.stop().await;
-//! }
+//! let server = serve(service).await;
+//! // ... talk to `server.addr`
+//! server.stop().await;
 //! ```
 #![allow(dead_code, unreachable_pub)]
 
@@ -15,7 +13,6 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use dayzero::runtime::{Shutdown, ShutdownTimings};
-use dayzero::server::adapters::{Plain, Server, Serving};
 use dayzero::server::routes::Service;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -24,39 +21,21 @@ use tokio::time::timeout;
 /// Longer than anything here should take; only reached when a test fails.
 pub const LIMIT: Duration = Duration::from_secs(10);
 
-/// What runs the routes. The same tests run on each of them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Framework {
-    Plain,
-    #[cfg(feature = "axum")]
-    Axum,
+/// Start a server that stops without a delay.
+pub async fn serve(service: Service) -> Running {
+    serve_until(service, Shutdown::new(no_delay())).await
 }
 
-impl Framework {
-    /// A new web framework joins this list.
-    pub const ALL: &[Self] = &[
-        Self::Plain,
-        #[cfg(feature = "axum")]
-        Self::Axum,
-    ];
-
-    /// Start a server that stops without a delay.
-    pub async fn serve(self, service: Service) -> Running {
-        self.serve_with(service, no_delay(), |_| {}).await
-    }
-
-    /// Start a server with these timings, after `change` has seen what it gets.
-    pub async fn serve_with(
-        self,
-        service: Service,
-        timings: ShutdownTimings,
-        change: impl FnOnce(&mut Serving),
-    ) -> Running {
-        match self {
-            Self::Plain => start(Plain, service, timings, change).await,
-            #[cfg(feature = "axum")]
-            Self::Axum => start(dayzero::Axum, service, timings, change).await,
-        }
+/// Start a server that runs until this shutdown.
+pub async fn serve_until(service: Service, shutdown: Shutdown) -> Running {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stop = shutdown.clone();
+    let task = tokio::spawn(async move { service.serve(listener, &stop).await });
+    Running {
+        addr,
+        shutdown,
+        task,
     }
 }
 
@@ -65,26 +44,6 @@ pub fn no_delay() -> ShutdownTimings {
     ShutdownTimings {
         drain_delay: Duration::ZERO,
         ..ShutdownTimings::default()
-    }
-}
-
-/// Start any server, for example one with native routes.
-pub async fn start(
-    server: impl Server,
-    service: Service,
-    timings: ShutdownTimings,
-    change: impl FnOnce(&mut Serving),
-) -> Running {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let shutdown = Shutdown::new(timings);
-    let mut serving = Serving::new(listener, service, shutdown.clone());
-    change(&mut serving);
-    let task = tokio::spawn(serving.run(server));
-    Running {
-        addr,
-        shutdown,
-        task,
     }
 }
 

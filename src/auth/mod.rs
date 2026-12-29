@@ -52,7 +52,7 @@
 //! }
 //! # #[tokio::main(flavor = "current_thread")]
 //! # async fn main() -> Result<()> {
-//! # let app = app().server(dayzero::server::adapters::Plain);
+//! # let app = app();
 //! # let app = dayzero::testing::TestApp::new(app).set("jwt.audience", "notes");
 //! # let app = app.set("jwt.key", "at least 32 random bytes go here.....").start().await?;
 //! # let tokens: TokenPair = app.post("/sign-in").await.expect_status(200).json();

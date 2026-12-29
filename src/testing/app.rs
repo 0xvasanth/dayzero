@@ -34,7 +34,7 @@ use crate::{Error, Result};
 /// its place, such as files in a temporary folder.
 ///
 /// ```
-/// use dayzero::{prelude::*, server::adapters::Plain, testing::TestApp};
+/// use dayzero::{prelude::*, testing::TestApp};
 ///
 /// async fn save(files: Storage, Path(name): Path<String>, text: String) -> Result<()> {
 ///     files.put(&name, text).await?;
@@ -43,7 +43,7 @@ use crate::{Error, Result};
 ///
 /// fn app() -> App {
 ///     let routes = Routes::new("/files").put("/{name}", save, Access::Public);
-///     App::new("notes").server(Plain).routes(routes)
+///     App::new("notes").routes(routes)
 /// }
 ///
 /// # #[tokio::main(flavor = "current_thread")]
