@@ -11,9 +11,10 @@ requests, and `app/` puts them together.
 
 1. **`config/` opens no connection.** It describes and reads the settings, and never uses
    `clients/`.
-2. **Names in `clients/`.** A folder is named after what it does, such as `storage/`, and a file or
-   folder in it after the provider, such as `s3/`. The one exception is `providers/`, for what
-   several clients of one provider share.
+2. **Names in `clients/`.** A folder is named after what it does, such as `storage/`. In it, what
+   belongs to one provider is in a file or folder named after that provider, such as `s3/`, and what
+   all of them share is named after its job, such as `error.rs`. The one exception is `providers/`,
+   for what several clients of one provider share.
 3. **Libraries stay behind their name.** The library of a web framework, a provider or an ORM is used
    only in a file or folder with that name, and an ORM also anywhere in `clients/database/`. Two files
    are excepted: `lib.rs` passes the ORMs on to the app, and `server/routes/arguments/clients.rs` lists
