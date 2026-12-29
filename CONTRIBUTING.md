@@ -11,19 +11,41 @@ requests, and `app/` puts them together.
 
 1. **`config/` opens no connection.** It describes and reads the settings, and never uses
    `clients/`.
-2. **Names in `clients/`.** A folder is named after what it does, such as `storage/`, and a file or
-   folder in it after the provider, such as `s3/`. The one exception is `providers/`, for what
-   several clients of one provider share.
+2. **Names in `clients/`.** A folder is named after what it does, such as `storage/`. In it, what
+   belongs to one provider is in a file or folder named after that provider, such as `s3/`, and what
+   all of them share is named after its job, such as `error.rs`. The one exception is `providers/`,
+   for what several clients of one provider share.
 3. **Libraries stay behind their name.** The library of a web framework, a provider or an ORM is used
    only in a file or folder with that name, and an ORM also anywhere in `clients/database/`. Two files
    are excepted: `lib.rs` passes the ORMs on to the app, and `server/routes/arguments/clients.rs` lists
    what a handler can ask for.
-4. **`mod.rs` holds the contract,** which is the docs, the public type or trait, and the list of
-   files. The work is in the files beside it.
+4. **`mod.rs` only lists what is in its folder:** a `//!` line, `mod` and `use`. Types, traits and
+   logic are in the files beside it.
 5. **A file has at most 250 lines,** not counting its `#[cfg(test)] mod tests`. Split it by topic.
 6. **Imports point one way.** `config/` and `clients/` never use `server/`, `app/` or `jobs/`. Of
    the folders in `clients/`, `providers/` uses only `http/`, because the others use `providers/`.
 7. **The order in a file** is constants, types, the public function, its helpers, tests.
+8. **A file does one job.** It has one main type or one task, and its name says which. Errors,
+   settings, and the types of requests and answers each get a file of their own, such as `error.rs`
+   and `config.rs`. Only a small type that nothing else uses stays beside the code that needs it.
+9. **Files are in folders by topic.** No file lies loose in `src/`, apart from `lib.rs` and
+   `prelude.rs`. When a folder holds files of several topics, each topic gets a folder of its own.
+
+Rules 4, 8 and 9 are there for the reviewer, who should find a change by the names of the folders and
+files. For example:
+
+```text
+# Not like this               # Like this
+clients/                      clients/
+├── sms.rs                    └── sms/
+├── sms_error.rs                  ├── mod.rs       lists the files
+└── sms_twilio.rs                 ├── client.rs    the client that an app uses
+                                  ├── error.rs     what can go wrong
+                                  └── twilio.rs    the provider
+```
+
+Some older files do not follow rules 4, 8 and 9 yet. New code does. Moving old code is a pull request
+of its own, so that a move does not hide a change.
 
 `cargo test --all-features --test structure` checks rules 1, 3, 5 and 6, and names the file and the
 line. It also checks that every file starts with a `//!` line that says what the file is.
