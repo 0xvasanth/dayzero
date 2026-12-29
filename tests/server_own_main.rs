@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use dayzero::config::{Config, Environment, Loader, ServerConfig};
 use dayzero::runtime::{Shutdown, ShutdownTimings};
-use dayzero::server::adapters::{Plain, Serving};
 use dayzero::server::middleware::{ClientIp, Per, RateLimit, rate_limit};
 use dayzero::server::routes::Sse;
 use dayzero::{Clients, prelude::*};
@@ -75,7 +74,7 @@ fn the_time_to_stop_comes_from_the_section_server() {
     assert_eq!(timings("staging", None).drain_delay, secs(5));
 }
 
-/// The steps that the docs of `Serving` show.
+/// The steps that the docs of `Service::serve` show.
 #[tokio::test]
 async fn open_live_events_do_not_hold_up_the_stop() {
     let shutdown = Shutdown::new(ShutdownTimings {
@@ -89,7 +88,10 @@ async fn open_live_events_do_not_hold_up_the_stop() {
     let service = routes.connect(&clients).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let served = tokio::spawn(Serving::new(listener, service, shutdown.clone()).run(Plain));
+    let served = tokio::spawn({
+        let shutdown = shutdown.clone();
+        async move { service.serve(listener, &shutdown).await }
+    });
 
     let mut client = TcpStream::connect(address).await.unwrap();
     client

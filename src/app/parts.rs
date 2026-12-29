@@ -2,41 +2,11 @@
 
 use std::any::TypeId;
 
-use futures::future::BoxFuture;
-
 use crate::Result;
 use crate::app::Start;
 use crate::clients::Clients;
 use crate::runtime::HealthCheck;
-use crate::server::adapters::{Mounted, Server};
-use crate::server::routes::{CLOSURE, Call, Handler, Needs, Service, erase, short};
-
-type Mount = Box<dyn FnOnce(Service, Clients) -> BoxFuture<'static, Result<Mounted>> + Send + Sync>;
-
-/// The web framework.
-pub(super) struct ChosenServer {
-    pub name: &'static str,
-    pub needs: Needs,
-    mount: Mount,
-}
-
-impl ChosenServer {
-    pub fn new<S: Server>(server: S) -> Self {
-        Self {
-            name: S::NAME,
-            needs: server.needs(),
-            mount: Box::new(|service, clients| {
-                Box::pin(async move { server.mount(service, &clients).await })
-            }),
-        }
-    }
-
-    /// Build the routes that are written in it.
-    pub async fn mount(self, service: &Service, clients: &Clients) -> Result<Mounted> {
-        let mounted = (self.mount)(service.clone(), clients.clone()).await;
-        mounted.map_err(|error| error.into_start(self.name))
-    }
-}
+use crate::server::routes::{CLOSURE, Call, Handler, Needs, erase, short};
 
 /// Something the app adds itself, and the function that builds it at start.
 pub(super) struct Provided {

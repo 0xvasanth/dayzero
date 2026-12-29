@@ -101,17 +101,12 @@ in `handlers/users.rs` first has to find the caller. Then `create` in `handlers/
 
 ## The web framework
 
-The app runs on Axum, and `.server(Axum)` in `src/lib.rs` is the only place that says so. Handlers,
-routes, layers and tests use the types of dayzero. The port, the time limits, WebSockets and the stop
-are also up to dayzero, so they stay the same on another framework.
+The app runs on Axum, and only the feature `axum` in `Cargo.toml` says so. Handlers, routes, layers and
+tests use the types of dayzero. The port, the time limits, WebSockets and the stop are also up to
+dayzero.
 
-To see that, put `dayzero::server::adapters::Plain` in the place of `Axum`, which runs the same routes
-without a framework. For one that dayzero does not have, write a type with the trait
-`dayzero::server::adapters::Server`. It takes the routes and returns a Tower service, and its docs
-have an example.
-
-What ties an app to Axum is a route that is written directly in it and added with `Axum.with(…)`. This
-app has none.
+What ties an app to Axum is a route that is written directly in it and added with
+`App::axum_routes`. This app has none.
 
 ## The description of the API
 

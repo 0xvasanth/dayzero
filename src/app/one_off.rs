@@ -10,6 +10,7 @@ use crate::clients::Clients;
 use crate::clients::queue::Queue;
 use crate::config::Config;
 use crate::runtime::{CheckResult, HealthReport, Shutdown};
+use crate::server::adapters;
 use crate::{Error, Result};
 
 impl App {
@@ -95,11 +96,9 @@ impl App {
     /// Some mistakes only show when the routes are built, as at a start.
     async fn build_the_routes(&mut self, clients: &Clients) -> Result<()> {
         let layers = mem::take(&mut self.layers);
-        let service = mem::take(&mut self.routes).build(clients, &layers)?;
-        match self.server.take() {
-            Some(server) => server.mount(&service, clients).await.map(drop),
-            None => Ok(()),
-        }
+        let mut service = mem::take(&mut self.routes).build(clients, &layers)?;
+        service.native = mem::take(&mut self.native);
+        adapters::mount(service).await.map(drop)
     }
 }
 

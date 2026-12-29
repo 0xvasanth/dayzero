@@ -10,11 +10,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
-use dayzero::Axum;
 use dayzero::config::{Config, ServerConfig};
 use dayzero::context::RequestId;
 use dayzero::prelude::*;
-use dayzero::server::adapters::{Server, Serving};
 use dayzero::server::middleware::{
     ClientIp, IdempotencyConfig, IntoLayer, Layer, Next, Per, idempotency,
 };
@@ -26,7 +24,7 @@ use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 use tower_http::timeout::TimeoutLayer;
 
 use support::server::wire::{Client, ask, chunked, get};
-use support::server::{LIMIT, Running, no_delay, start};
+use support::server::{LIMIT, Running, serve};
 
 #[derive(Clone)]
 struct Greeting(&'static str);
@@ -215,16 +213,11 @@ fn notes() -> Routes {
         .post("/notes/import", async || "imported", Access::Public)
 }
 
-async fn run(server: impl Server) -> Running {
-    let add = |app: &mut Serving| app.clients = clients();
-    start(server, app(notes()), no_delay(), add).await
-}
-
 async fn native() -> Running {
-    let server = Axum
-        .with(on_axum::protected, Access::SignedIn)
-        .with(on_axum::public, Access::Public);
-    run(server).await
+    let service = app(notes())
+        .axum_routes(on_axum::protected, Access::SignedIn)
+        .axum_routes(on_axum::public, Access::Public);
+    serve(service).await
 }
 
 const KEY: &str = "authorization: Bearer ada\r\n";
@@ -356,9 +349,7 @@ async fn an_own_route_behind_a_native_address_knows_what_the_layers_found_out() 
         ..Default::default()
     });
     let service = routes.connect(&clients).unwrap();
-    let add = |app: &mut Serving| app.clients = clients;
-    let server = Axum.with(on_axum::public, public);
-    let server = start(server, service, no_delay(), add).await;
+    let server = serve(service.axum_routes(on_axum::public, public)).await;
     let mut client = Client::connect(server.addr).await;
     let headers = format!("{KEY}x-forwarded-for: 6.6.6.6, 1.1.1.1\r\nx-request-id: r-1\r\n");
     client
@@ -450,9 +441,8 @@ async fn payments(own: Option<fn() -> Layer>) -> (Running, Diary) {
         None => notes().connect(&clients),
         Some(own) => notes().connect_with(&clients, &[own()]),
     };
-    let (service, add) = (service.unwrap(), |app: &mut Serving| app.clients = clients);
-    let server = Axum.with(on_axum::payments, Access::Public);
-    let server = start(server, service, no_delay(), add).await;
+    let service = service.unwrap();
+    let server = serve(service.axum_routes(on_axum::payments, Access::Public)).await;
     (server, diary)
 }
 
@@ -518,9 +508,8 @@ async fn a_native_payment_goes_on_without_its_client_only_if_it_can_be_found_aga
     server.stop().await;
 }
 
-async fn error_of(server: impl Server, routes: Routes) -> String {
-    let add = |app: &mut Serving| app.clients = clients();
-    let server = start(server, app(routes), no_delay(), add).await;
+async fn error_of(service: Service) -> String {
+    let server = serve(service).await;
     let ended = tokio::time::timeout(LIMIT, server.task).await;
     ended.expect("it started").unwrap().unwrap_err().to_string()
 }
@@ -529,10 +518,10 @@ async fn error_of(server: impl Server, routes: Routes) -> String {
 async fn an_address_that_both_have_stops_the_start() {
     let same = || Routes::new("/old/greeting").post("/", async || "mine", Access::Public);
     let parameter = || Routes::new("/notes").get("/{key}", async || "mine", Access::Public);
-    let axum = || Axum.with(on_axum::public, Access::Public);
+    let both = |routes| app(routes).axum_routes(on_axum::public, Access::Public);
     for (error, address) in [
-        (error_of(axum(), same()).await, "/old/greeting"),
-        (error_of(axum(), parameter()).await, "/notes/{key}"),
+        (error_of(both(same())).await, "/old/greeting"),
+        (error_of(both(parameter())).await, "/notes/{key}"),
     ] {
         assert!(
             error.contains("two routes have the same address"),
@@ -543,8 +532,7 @@ async fn an_address_that_both_have_stops_the_start() {
 
     // No native route has this one, although it fits many paths.
     let page = || Routes::new("/{page}").get("/", async || "mine", Access::Public);
-    let add = |app: &mut Serving| app.clients = clients();
-    let server = start(axum(), app(page()), no_delay(), add).await;
+    let server = serve(both(page())).await;
 
     let mut client = Client::connect(server.addr).await;
     assert_eq!(client.get("/about").await.body, "mine");
@@ -554,9 +542,8 @@ async fn an_address_that_both_have_stops_the_start() {
 
 #[tokio::test]
 async fn a_client_that_native_routes_miss_stops_the_start() {
-    let server = Axum.with(on_axum::public, Access::Public);
-    let server = start(server, app(notes()), no_delay(), |_| {}).await;
-    let error = server.task.await.unwrap().unwrap_err().to_string();
+    let service = notes().connect(&Clients::default()).unwrap();
+    let error = error_of(service.axum_routes(on_axum::public, Access::Public)).await;
     assert!(
         error.contains("`public` asks for `State<Greeting>`"),
         "{error}"
@@ -567,30 +554,26 @@ async fn a_client_that_native_routes_miss_stops_the_start() {
 #[tokio::test]
 async fn native_routes_from_a_closure_are_found_by_their_place() {
     let broken = async || Err::<axum::Router, _>(Error::not_found("old.json"));
-    let server = Axum
-        .with(on_axum::public, Access::Public)
-        .with(broken, Access::Public);
+    let service = app(notes())
+        .axum_routes(on_axum::public, Access::Public)
+        .axum_routes(broken, Access::Public);
     let expected = "the native routes of function 2 failed: old.json not found";
-    assert_eq!(error_of(server, notes()).await, expected);
+    assert_eq!(error_of(service).await, expected);
 }
 
-/// `App` puts them into the framework first and watches for the stop itself. An app with its own `main` need not.
+/// An app that keeps its own `main` does not have to watch for the stop.
 #[tokio::test]
 async fn a_stop_ends_a_server_whose_native_routes_are_never_built() {
-    async fn never<T>(State(diary): State<Diary>) -> Result<T> {
+    async fn never(State(diary): State<Diary>) -> Result<axum::Router> {
         diary.note("building");
         std::future::pending().await
     }
-    async fn stops(server: impl Server) {
-        let diary = Diary::default();
-        let mut clients = Clients::default();
-        clients.insert(diary.clone());
-        let add = |app: &mut Serving| app.clients = clients;
-        let server = start(server, app(notes()), no_delay(), add).await;
-        diary.wait("building").await;
-        server.stop().await;
-    }
-    stops(Axum.with(never::<axum::Router>, Access::Public)).await;
+    let (diary, mut clients) = (Diary::default(), Clients::default());
+    clients.insert(diary.clone());
+    let service = notes().connect(&clients).unwrap();
+    let server = serve(service.axum_routes(never, Access::Public)).await;
+    diary.wait("building").await;
+    server.stop().await;
 }
 
 /// Sends parts of a file, of which one is empty. It says how long the whole is, if it knows.
@@ -662,8 +645,8 @@ mod files_on_axum {
 /// `files` with this layer around them.
 async fn files(layer: Layer) -> Running {
     let service = notes().connect_with(&Clients::default(), &[layer]);
-    let server = Axum.with(files_on_axum::files, Access::Public);
-    start(server, service.unwrap(), no_delay(), |_| {}).await
+    let service = service.unwrap();
+    serve(service.axum_routes(files_on_axum::files, Access::Public)).await
 }
 
 async fn unchanged(request: Request, next: Next) -> Response {
@@ -765,8 +748,8 @@ async fn the_layers_run_once_whoever_answers() {
     };
     let routes = notes().post("/old/new", async |body: String| body, Access::Public);
     let service = routes.connect_with(&Clients::default(), &[layer.into_layer()]);
-    let server = Axum.with(native, Access::Public);
-    let server = start(server, service.unwrap(), no_delay(), |_| {}).await;
+    let service = service.unwrap();
+    let server = serve(service.axum_routes(native, Access::Public)).await;
     for (method, path, status, body) in [
         ("GET", "/old/1", 200, "old"),
         // The native route has the address, and this one the method.

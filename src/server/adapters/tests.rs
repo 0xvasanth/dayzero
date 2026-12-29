@@ -1,4 +1,4 @@
-//! WebSockets below the messages: what an adapter does with a connection that changes hands.
+//! WebSockets below the messages: what happens to a connection that changes hands.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -9,7 +9,6 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{Instant, timeout};
 
 use crate::runtime::{Shutdown, ShutdownTimings};
-use crate::server::adapters::{Plain, Server, Serving};
 use crate::server::routes::{Access, Body, Request, Response, Routes, Upgrade};
 use crate::{Clients, Result};
 
@@ -52,7 +51,8 @@ async fn open(address: std::net::SocketAddr) -> (TcpStream, String) {
     (client, String::from_utf8(head).unwrap().to_lowercase())
 }
 
-async fn check<S: Server>(server: S) {
+#[tokio::test]
+async fn a_connection_changes_hands_and_ends_with_its_client_or_the_app() {
     let gone = Arc::new(Mutex::new(Vec::new()));
     let log = Arc::clone(&gone);
     let handler = move |request: Request| echo(request, Arc::clone(&log));
@@ -65,17 +65,20 @@ async fn check<S: Server>(server: S) {
         grace_period: Duration::from_millis(200),
         ..ShutdownTimings::default()
     });
-    let task = tokio::spawn(Serving::new(listener, service, shutdown.clone()).run(server));
+    let task = tokio::spawn({
+        let shutdown = shutdown.clone();
+        async move { service.serve(listener, &shutdown).await }
+    });
 
     let (mut client, head) = open(address).await;
-    assert!(head.starts_with("http/1.1 101"), "{}: {head}", S::NAME);
+    assert!(head.starts_with("http/1.1 101"), "{head}");
     assert_eq!(head.matches("upgrade: websocket").count(), 1, "{head}");
-    assert!(!head.contains("transfer-encoding"), "{}: {head}", S::NAME);
+    assert!(!head.contains("transfer-encoding"), "{head}");
     for text in ["one", "two"] {
         client.write_all(text.as_bytes()).await.unwrap();
         let mut answer = [0; 3];
         client.read_exact(&mut answer).await.unwrap();
-        assert_eq!(answer, text.to_uppercase().as_bytes(), "{}", S::NAME);
+        assert_eq!(answer, text.to_uppercase().as_bytes());
     }
 
     // The handler sees that its client has left.
@@ -85,7 +88,7 @@ async fn check<S: Server>(server: S) {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     };
-    timeout(LIMIT, left).await.expect(S::NAME);
+    timeout(LIMIT, left).await.expect("it still reads");
 
     // One that stays open does not hold up the stop for longer than the grace period.
     let (_client, _) = open(address).await;
@@ -93,12 +96,5 @@ async fn check<S: Server>(server: S) {
     shutdown.trigger();
     let ended: Result<()> = timeout(LIMIT, task).await.unwrap().unwrap();
     ended.unwrap();
-    assert!(start.elapsed() < Duration::from_secs(1), "{}", S::NAME);
-}
-
-#[tokio::test]
-async fn a_connection_changes_hands_and_ends_with_its_client_or_the_app() {
-    check(Plain).await;
-    #[cfg(feature = "axum")]
-    check(crate::Axum).await;
+    assert!(start.elapsed() < Duration::from_secs(1));
 }

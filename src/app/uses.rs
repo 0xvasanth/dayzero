@@ -5,6 +5,7 @@ use std::any::TypeId;
 use crate::app::App;
 use crate::app::parts::Provided;
 use crate::clients::{Planned, Unasked};
+use crate::server::adapters;
 use crate::server::routes::Needs;
 
 impl App {
@@ -15,11 +16,8 @@ impl App {
         askers.extend(self.jobs.needs());
         let layers = self.layers.iter().enumerate();
         askers.extend(layers.map(|(at, layer)| (layer.label(at), layer.needs().clone())));
-        let server = self.server.iter();
-        askers.extend(server.map(|server| {
-            let who = format!("the routes written in {}", server.name);
-            (who, server.needs.clone())
-        }));
+        let who = format!("the routes written in {}", adapters::NAME);
+        askers.push((who, self.native.needs()));
         let checks = self.health.iter().map(|(_, step)| step);
         let steps = checks.chain(&self.on_start).chain(&self.on_stop);
         askers.extend(steps.map(|step| (step.what.clone(), step.needs.clone())));

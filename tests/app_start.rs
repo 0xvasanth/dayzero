@@ -13,7 +13,6 @@ use dayzero::config::Config;
 use dayzero::jobs::{Job, Jobs};
 use dayzero::queue::{JobName, MemoryQueue, Queue};
 use dayzero::runtime::Shutdown;
-use dayzero::server::adapters::Plain;
 #[cfg(feature = "redis")]
 use dayzero::server::middleware::Layer;
 use dayzero::server::middleware::{IdempotencyConfig, Per, idempotency};
@@ -50,7 +49,7 @@ async fn avatar(files: Storage<Avatars>) -> Result<String> {
 }
 
 fn app(routes: Routes) -> App {
-    App::new("notes").server(Plain).routes(routes)
+    App::new("notes").routes(routes)
 }
 
 async fn error_of(app: TestApp) -> String {
@@ -447,7 +446,6 @@ async fn everything_that_is_missing_is_named_at_once() {
         "job `count` is in the list twice",
         "job `count` asks for `State<u64>`",
         "job `count` needs `Queue`, but the settings have no section `queue`",
-        "names no web framework",
     ] {
         assert!(error.contains(expected), "missing: {expected}\nin: {error}");
     }

@@ -1,21 +1,22 @@
 //! Running the routes without a web framework.
 
 use crate::Result;
-use crate::clients::Clients;
-use crate::server::adapters::{Mounted, Server};
-use crate::server::routes::Service;
+use crate::server::adapters::Mounted;
+use crate::server::routes::{Needs, Service};
 
-/// A server without a web framework, for a process that only runs jobs and still answers the
-/// addresses of its health and its metrics.
-///
-/// It runs every route of dayzero, but none that is written for a web framework.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Plain;
+/// Its name, for the log.
+pub(crate) const NAME: &str = "no web framework";
 
-impl Server for Plain {
-    const NAME: &'static str = "no web framework";
+/// Without a framework there is nothing that a route could be written in.
+#[derive(Clone, Default)]
+pub(crate) struct NativeRoutes {}
 
-    async fn mount(self, routes: Service, _: &Clients) -> Result<Mounted> {
-        Ok(Mounted::new(routes))
+impl NativeRoutes {
+    pub fn needs(&self) -> Needs {
+        Needs::default()
     }
+}
+
+pub(crate) async fn mount(own: Service) -> Result<Mounted> {
+    Ok(Mounted::new(own))
 }

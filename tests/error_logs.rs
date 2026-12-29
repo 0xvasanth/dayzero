@@ -14,7 +14,6 @@ use dayzero::jobs::{Job, JobMessage, Jobs, Worker};
 use dayzero::prelude::*;
 use dayzero::queue::MemoryQueue;
 use dayzero::runtime::{Shutdown, ShutdownTimings};
-use dayzero::server::adapters::Plain;
 use dayzero::testing::TestApp;
 
 const CONTEXT: &str = "the pool at postgres://app:hunter2@db:5432/notes is full";
@@ -120,9 +119,7 @@ async fn a_job_that_fails_in_a_test_shows_it_as_well() {
     async fn fails(Job(()): Job<()>) -> Result<()> {
         Err(own())
     }
-    let app = App::new("notes")
-        .server(Plain)
-        .jobs(Jobs::new().on(WORK, fails));
+    let app = App::new("notes").jobs(Jobs::new().on(WORK, fails));
     let app = TestApp::new(app).set("queue.provider", "memory");
     let app = app.start().await.unwrap();
     let (logs, _guard) = Logs::capture();

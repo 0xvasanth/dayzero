@@ -313,7 +313,6 @@ mod tests {
         let error = prepare(app, planned()).await.err().unwrap().to_string();
         // Together with every other mistake.
         assert!(error.contains("add `s3`"), "{error}");
-        assert!(error.contains("add `App::server`"), "{error}");
         assert!(!error.contains("add `kafka`"), "{error}");
     }
 
@@ -327,7 +326,6 @@ mod tests {
             .layer(reads);
         let error = prepare(app, vec![]).await.err().unwrap().to_string();
         assert!(error.contains("reads the body"), "{error}");
-        assert!(error.contains("add `App::server`"), "{error}");
     }
 
     /// Whoever closed the address with a layer around the whole app closed it in every copy.
@@ -338,7 +336,6 @@ mod tests {
         use metrics_exporter_prometheus::PrometheusBuilder;
 
         use crate::metrics::Metrics;
-        use crate::server::adapters::Plain;
         use crate::server::middleware::metrics_routes;
         use crate::server::routes::IntoResponse;
 
@@ -351,7 +348,6 @@ mod tests {
         let handle = PrometheusBuilder::new().build_recorder().handle();
         let metrics = Metrics::from_handle(handle).unwrap();
         let mut app = App::new("notes")
-            .server(Plain)
             .provide(move || std::future::ready(Ok(metrics.clone())))
             .routes(Routes::new("/x").get("/", async || "", Access::Public))
             .routes(metrics_routes(Access::Public))

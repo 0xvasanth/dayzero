@@ -3,6 +3,7 @@
 use std::convert::Infallible;
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use bytes::Bytes;
 use futures::future::BoxFuture;
@@ -10,7 +11,9 @@ use http::{HeaderValue, Method, StatusCode, header};
 use http_body::Body as _;
 
 use crate::clients::Clients;
+use crate::config::Config;
 use crate::error::ErrorCode;
+use crate::server::adapters::NativeRoutes;
 use crate::server::middleware::{Layer, Next};
 use crate::server::routes::params::Params;
 use crate::server::routes::{Access, Body, BoxError, IntoResponse, Request, Response};
@@ -25,6 +28,12 @@ pub struct Service {
     paths: Arc<[String]>,
     #[cfg_attr(not(feature = "axum"), allow(dead_code))]
     around: Around,
+    /// For the native routes, which are built when a server starts.
+    #[cfg_attr(not(feature = "axum"), allow(dead_code))]
+    pub(crate) clients: Clients,
+    #[cfg_attr(not(feature = "axum"), allow(dead_code))]
+    pub(crate) native: NativeRoutes,
+    pub(crate) header_timeout: Duration,
 }
 
 /// Puts the layers of the whole app around something.
@@ -65,18 +74,20 @@ impl Service {
         outer: &[Layer],
         clients: &Clients,
     ) -> Result<Self> {
-        let (outer, clients) = (outer.to_vec(), clients.clone());
+        let config = clients.try_get::<Config>().unwrap_or_default();
+        let (outer, own) = (outer.to_vec(), clients.clone());
         let around: Around = Arc::new(move |access, next| {
-            let next = access.guard(next, &clients);
-            outer
-                .iter()
-                .try_fold(next, |next, l| l.wrap(next, &clients))
+            let next = access.guard(next, &own);
+            outer.iter().try_fold(next, |next, l| l.wrap(next, &own))
         });
         let find = Next::new(move |request| find(&table, request));
         Ok(Self {
             next: around(Access::Public, find)?,
             paths: paths.into(),
             around,
+            clients: clients.clone(),
+            native: NativeRoutes::default(),
+            header_timeout: config.server.header_timeout(),
         })
     }
 

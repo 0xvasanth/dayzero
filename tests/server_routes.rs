@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use dayzero::prelude::*;
-use dayzero::server::adapters::Plain;
 use dayzero::server::middleware::{IntoLayer, Next};
 use dayzero::server::routes::{Redirect, Service};
 use dayzero::testing::TestApp;
@@ -489,7 +488,7 @@ async fn a_layer_without_a_name_is_found_by_its_place() {
     let expected = format!("{asked}\nlayer 3 {read}");
     assert_eq!(error.unwrap().to_string(), expected);
 
-    let app = App::new("notes").server(Plain).routes(routes());
+    let app = App::new("notes").routes(routes());
     let app = app.layer(passes).layer(asks).layer(reads);
     let error = TestApp::new(app).start().await.err();
     let error = error.unwrap().to_string();

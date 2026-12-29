@@ -18,7 +18,6 @@ use dayzero::database::seaorm::connect;
 use dayzero::jobs::{Job, Jobs};
 use dayzero::queue::{JobName, Queue};
 use dayzero::sea_orm::DbConn;
-use dayzero::server::adapters::Plain;
 use dayzero::storage::Storage;
 use dayzero::testing::{RunningApp, TestApp};
 use dayzero::{Access, App, Caller, Error, Json, Name, Named, Path, Result, Routes, Token, Upload};
@@ -126,7 +125,6 @@ mod with_seaorm {
             .get("/{id}", show, Access::Public)
             .put("/{id}/picture", add_picture, Access::needs("notes:write"));
         App::new("notes")
-            .server(Plain)
             .migrations(Migrator)
             .caller(who_is_calling)
             .routes(routes)
@@ -164,7 +162,6 @@ mod with_toasty {
             .get("/{id}", show, Access::Public)
             .put("/{id}/picture", add_picture, Access::needs("notes:write"));
         App::new("notes")
-            .server(Plain)
             // Both ORMs read the same tables, so one set of migrations is enough here.
             .migrations(super::with_seaorm::Migrator)
             .models(toasty::models!(Note))
@@ -322,7 +319,7 @@ async fn every_database_is_closed_when_the_app_stops() {
         return;
     }
     let routes = Routes::new("/copy").post("/", copy, Access::Public);
-    let app = App::new("notes").server(Plain).routes(routes);
+    let app = App::new("notes").routes(routes);
     let app = TestApp::new(app)
         .set("database.url", postgres_url())
         .set("database.named.reports.url", postgres_url());
@@ -415,7 +412,7 @@ async fn a_database_of_the_app_is_asked_also_next_to_the_other_orm_of_the_settin
             Ok(dayzero::database::toasty::connect(&away, ModelSet::new()).await?)
         };
         let routes = Routes::new("/ping").get("/", ping, Access::Public);
-        let app = App::new("notes").server(Plain).routes(routes).provide(own);
+        let app = App::new("notes").routes(routes).provide(own);
         let app = TestApp::new(app).set("database.url", postgres_url());
         app.set("database.required", required)
     };
@@ -445,7 +442,7 @@ async fn a_database_that_the_test_replaces_is_not_created() {
     }
     let app = || {
         let routes = Routes::new("/copy").post("/", copy, Access::Public);
-        App::new("notes").server(Plain).routes(routes)
+        App::new("notes").routes(routes)
     };
     let away = "postgres://ann@127.0.0.1:1/reports";
     let started = TestApp::new(app())
