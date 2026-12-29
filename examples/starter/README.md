@@ -81,7 +81,7 @@ Every layer has the same areas, here `notes` and `users`.
 ```text
 config/              the settings: base.yaml for all, then development.yaml or production.yaml
 src/
-  lib.rs             builds the app: its web framework, migrations, routes and jobs
+  lib.rs             builds the app: the web framework, migrations, routes and jobs
   main.rs            runs it
   routes.rs          every address, and who may call it
   handlers/          what happens at an address: notes.rs, users.rs
@@ -98,6 +98,20 @@ Take `POST /notes`. `routes.rs` says that it needs the permission `notes:write`,
 in `handlers/users.rs` first has to find the caller. Then `create` in `handlers/notes.rs` gets a
 `NewNote`, lets `db/service/notes.rs` store it, and answers with a `NoteResponse`. Both types are in
 `schema/notes.rs`.
+
+## The web framework
+
+The app runs on Axum, and `.server(Axum)` in `src/lib.rs` is the only place that says so. Handlers,
+routes, layers and tests use the types of dayzero. The port, the time limits, WebSockets and the stop
+are also up to dayzero, so they stay the same on another framework.
+
+To see that, put `dayzero::server::adapters::Plain` in the place of `Axum`, which runs the same routes
+without a framework. For one that dayzero does not have, write a type with the trait
+`dayzero::server::adapters::Server`. It takes the routes and returns a Tower service, and its docs
+have an example.
+
+What ties an app to Axum is a route that is written directly in it and added with `Axum.with(…)`. This
+app has none.
 
 ## The description of the API
 
